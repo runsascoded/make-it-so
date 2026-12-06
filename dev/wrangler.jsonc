@@ -26,5 +26,18 @@
       "migrations_dir": "../migrations",
     },
   ],
+  // One Durable Object per session, each owning a sandbox container built from `runner/Dockerfile`.
+  "durable_objects": { "bindings": [{ "name": "RUNNERS", "class_name": "Runner" }] },
+  "exports": { "Runner": { "type": "durable-object", "storage": "sqlite", "container": "runner" } },
+  "containers": [
+    {
+      "name": "runner",
+      "class_name": "Runner",
+      "scheduling_policy": "durable_object",
+      "images": { "runner": { "dockerfile": "../runner/Dockerfile" } },
+    },
+  ],
+  // Containers need Docker; `MIS_CONTAINERS=1 pnpm dev` turns them on (see `vite.config.ts`).
+  "dev": { "enable_containers": false },
   "observability": { "enabled": true },
 }

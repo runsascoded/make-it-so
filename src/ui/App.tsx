@@ -91,7 +91,7 @@ function Shell({ meta, whoami, refresh }: { meta: Meta; whoami: Whoami; refresh:
       <main className="page">
         {route.page === 'sites' && <SitesPage />}
         {route.page === 'site' && <SitePage site={route.site} />}
-        {route.page === 'session' && <SessionPage site={route.site} id={route.session} />}
+        {route.page === 'session' && <SessionPage site={route.site} id={route.session} me={whoami.email} />}
         {route.page === 'members' && (admin ? <MembersPage /> : <NotFound />)}
         {route.page === 'not-found' && <NotFound />}
       </main>

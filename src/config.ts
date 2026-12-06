@@ -6,6 +6,7 @@
 import { parse, printParseErrorCode } from 'jsonc-parser'
 import type { ParseError } from 'jsonc-parser'
 import { ACTIVE_EXT, floorViolation } from './changes'
+import { knownModel } from './usage'
 
 /** Files an agent's patch may touch: a path prefix plus the extensions allowed under it (EPC's `check-paths.mjs` shape). */
 export interface EditableRule {
@@ -43,6 +44,8 @@ export interface SiteConfig {
   editable: EditableRule[]
   commands: SiteCommands
   preview: PreviewMethod
+  /** The agent's model, one make-it-so can meter (`src/usage.ts`). Default `claude-opus-5-5`. */
+  model: string
   /** The site's system prompt: guidance only; the hard limits are enforced outside the model. */
   prompt: string
   limits: SiteLimits
@@ -64,6 +67,8 @@ export interface MisConfig {
   loginHost: LoginHost | null
   sites: Record<string, SiteConfig>
 }
+
+export const DEFAULT_MODEL = 'claude-opus-5-5'
 
 export const DEFAULT_LIMITS: SiteLimits = { proposalsPerDay: 10, usdPerDay: 10 }
 
@@ -137,7 +142,7 @@ class Checker {
 
 function site(c: Checker, raw: unknown, path: string): SiteConfig | undefined {
   if (!isObj(raw)) return c.fail(path, 'expected an object')
-  c.keys(raw, path, ['name', 'url', 'repos', 'base', 'editable', 'commands', 'preview', 'prompt', 'limits'])
+  c.keys(raw, path, ['name', 'url', 'repos', 'base', 'editable', 'commands', 'preview', 'model', 'prompt', 'limits'])
   const name = c.str(raw, 'name', path)
   const url = c.url(raw, 'url', path)
 
@@ -188,6 +193,9 @@ function site(c: Checker, raw: unknown, path: string): SiteConfig | undefined {
   const preview = raw.preview
   if (!PREVIEW_METHODS.includes(preview as PreviewMethod)) c.fail(`${path}.preview`, `expected one of ${PREVIEW_METHODS.join(', ')}`)
 
+  const model = raw.model === undefined ? DEFAULT_MODEL : c.str(raw, 'model', path)
+  if (model && !knownModel(model)) c.fail(`${path}.model`, `make-it-so has no price for ${model}, so it can't meter it`)
+
   const prompt = c.str(raw, 'prompt', path)
 
   let limits: SiteLimits = DEFAULT_LIMITS
@@ -211,7 +219,8 @@ function site(c: Checker, raw: unknown, path: string): SiteConfig | undefined {
   }
 
   if (!name || !url || !repos || !base || !editable || !commands || !prompt) return undefined
-  return { name, url, repos, base, editable, commands, preview: preview as PreviewMethod, prompt, limits }
+  if (!model) return undefined
+  return { name, url, repos, base, editable, commands, preview: preview as PreviewMethod, model, prompt, limits }
 }
 
 /** Validate an already-parsed config object. Throws `ConfigError` listing every problem. */

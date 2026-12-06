@@ -1,6 +1,7 @@
 /** make-it-so's D1 tables (`migrations/`): proposals, sessions, the chat journal, proposal events, usage. */
 import { branchFor, newId } from '../ids'
 import type { Block, Lifecycle, Proposal, ProposalEvent, ProposalStatus, Session } from '../types'
+import type { Draft } from '../runner/events'
 import type { Usage } from '../usage'
 
 const now = () => Math.floor(Date.now() / 1000)
@@ -254,6 +255,108 @@ export function store(db: D1Database, ids: () => string = newId) {
         .bind(proposalId)
         .all<{ kind: string; actor: string | null; session_id: string | null; created_at: number; detail: string | null }>()
       return results.map(r => ({ kind: r.kind, actor: r.actor, sessionId: r.session_id, createdAt: r.created_at, detail: r.detail }))
+    },
+
+    /** The next free block number in a turn of the journal. */
+    async nextSeq(sessionId: string, turn: number): Promise<number> {
+      const row = await db
+        .prepare('SELECT COALESCE(MAX(seq) + 1, 0) AS next FROM journal WHERE session_id = ? AND turn = ?')
+        .bind(sessionId, turn)
+        .first<{ next: number }>()
+      return row?.next ?? 0
+    },
+
+    /** Append blocks from `seq` on. Idempotent: a block already written at a (turn, seq) is kept, as in Loom. */
+    async appendBlocks(sessionId: string, turn: number, seq: number, drafts: Draft[]) {
+      if (!drafts.length) return
+      const t = now()
+      await db.batch([
+        ...drafts.map((d, i) =>
+          db
+            .prepare('INSERT OR IGNORE INTO journal (session_id, turn, seq, kind, author, body, created_at) VALUES (?, ?, ?, ?, NULL, ?, ?)')
+            .bind(sessionId, turn, seq + i, d.kind, JSON.stringify(d.body), t),
+        ),
+        db.prepare('UPDATE sessions SET updated_at = ? WHERE id = ?').bind(t, sessionId),
+      ])
+    },
+
+    /**
+     * A member's message, in the turn the agent will take it in: the latest turn while the agent hasn't started on
+     * it (only messages so far), else a new one. One statement, so it serializes with `claimTurn`: a message lands
+     * either before the agent's start marker, and is part of that turn, or in the next.
+     */
+    async addMessage(sessionId: string, author: string, text: string): Promise<{ turn: number; seq: number }> {
+      const row = await db
+        .prepare(
+          `INSERT INTO journal (session_id, turn, seq, kind, author, body, created_at)
+           SELECT ?1, t, (SELECT COALESCE(MAX(seq) + 1, 0) FROM journal WHERE session_id = ?1 AND turn = t), 'user', ?2, ?3, ?4
+           FROM (
+             SELECT CASE
+               WHEN m = 0 THEN 1
+               WHEN EXISTS (SELECT 1 FROM journal WHERE session_id = ?1 AND turn = m AND kind <> 'user') THEN m + 1
+               ELSE m
+             END AS t
+             FROM (SELECT COALESCE(MAX(turn), 0) AS m FROM journal WHERE session_id = ?1)
+           )
+           RETURNING turn, seq`,
+        )
+        .bind(sessionId, author, JSON.stringify({ text }), now())
+        .first<{ turn: number; seq: number }>()
+      if (!row) throw new Error(`no journal row written for session ${sessionId}`)
+      await db.prepare('UPDATE sessions SET updated_at = ? WHERE id = ?').bind(now(), sessionId).run()
+      return row
+    },
+
+    /**
+     * Start the agent on a turn: in one transaction, mark it started (a status block after its messages) and read
+     * the messages, as content for the agent. Null while the turn has no messages. Claiming a claimed turn changes
+     * nothing and returns the same messages, so a retried step is safe.
+     */
+    async claimTurn(sessionId: string, turn: number): Promise<{ content: unknown[]; nextSeq: number } | null> {
+      const [, all] = await db.batch<{ seq: number; kind: Block['kind']; body: string }>([
+        db
+          .prepare(
+            `INSERT INTO journal (session_id, turn, seq, kind, author, body, created_at)
+             SELECT ?1, ?2, (SELECT MAX(seq) + 1 FROM journal WHERE session_id = ?1 AND turn = ?2), 'status', NULL, ?3, ?4
+             WHERE EXISTS (SELECT 1 FROM journal WHERE session_id = ?1 AND turn = ?2 AND kind = 'user')
+               AND NOT EXISTS (SELECT 1 FROM journal WHERE session_id = ?1 AND turn = ?2 AND kind <> 'user')`,
+          )
+          .bind(sessionId, turn, JSON.stringify({ text: 'The agent is working on it.', status: 'working' }), now()),
+        db.prepare('SELECT seq, kind, body FROM journal WHERE session_id = ? AND turn = ? ORDER BY seq').bind(sessionId, turn),
+      ])
+      const rows = all.results
+      const started = rows.findIndex(r => r.kind !== 'user')
+      if (started <= 0) return null
+      const content = rows.slice(0, started).flatMap(r => {
+        const body = JSON.parse(r.body) as { text?: unknown; content?: unknown }
+        if (Array.isArray(body.content)) return body.content as unknown[]
+        return typeof body.text === 'string' ? [{ type: 'text', text: body.text }] : []
+      })
+      return { content, nextSeq: rows[rows.length - 1].seq + 1 }
+    },
+
+    async updateSession(
+      sessionId: string,
+      patch: { lifecycle?: Lifecycle; baseSha?: string; attention?: Session['attention']; attentionMessage?: string | null },
+    ) {
+      const cols: Record<string, unknown> = {
+        lifecycle: patch.lifecycle,
+        base_sha: patch.baseSha,
+        attention: patch.attention,
+        attention_message: patch.attentionMessage,
+      }
+      const set = Object.entries(cols).filter(([, v]) => v !== undefined)
+      await db
+        .prepare(`UPDATE sessions SET ${[...set.map(([k]) => `${k} = ?`), 'updated_at = ?'].join(', ')} WHERE id = ?`)
+        .bind(...set.map(([, v]) => v), now(), sessionId)
+        .run()
+    },
+
+    async addEvent(proposalId: string, sessionId: string | null, actor: string | null, kind: string, detail: unknown) {
+      await db
+        .prepare('INSERT INTO proposal_events (proposal_id, session_id, created_at, actor, kind, detail) VALUES (?, ?, ?, ?, ?, ?)')
+        .bind(proposalId, sessionId, now(), actor, kind, detail === undefined ? null : JSON.stringify(detail))
+        .run()
     },
 
     /** A member's estimated model spend on a site since `since`, in millionths of a dollar. */

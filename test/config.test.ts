@@ -42,6 +42,7 @@ describe('parseConfig', () => {
           ],
           commands: { install: 'pnpm install', dev: 'pnpm dev', build: 'pnpm build', test: 'pnpm test' },
           preview: 'workers-builds',
+          model: 'claude-opus-5-5',
           prompt:
             "You edit Example Org's website for its board members. Change only page content, components, styles and images. Ask before restructuring a page. Hand anything else to a developer.",
           limits: { proposalsPerDay: 10, usdPerDay: 10 },
@@ -54,6 +55,7 @@ describe('parseConfig', () => {
           editable: [{ prefix: 'src/content/', ext: ['.md', '.mdx'] }],
           commands: { install: 'pnpm install', dev: 'pnpm dev' },
           preview: 'pages',
+          model: 'claude-opus-5-5',
           prompt: "You edit Example Org's events calendar. Change only event pages under src/content/.",
           limits: { proposalsPerDay: 10, usdPerDay: 10 },
         },
@@ -96,6 +98,7 @@ describe('parseConfig', () => {
             ],
             commands: { install: 'pnpm install' },
             preview: 'netlify',
+            model: 'gpt-5',
             limits: { proposalsPerDay: 0, usdPerDay: -1 },
           },
         },
@@ -113,6 +116,7 @@ describe('parseConfig', () => {
       "sites.www.editable[1].ext[0]: .svg is never editable: SVG and HTML can run script on the site's origin",
       'sites.www.commands.dev: expected a non-empty string',
       'sites.www.preview: expected one of workers-builds, pages',
+      "sites.www.model: make-it-so has no price for gpt-5, so it can't meter it",
       'sites.www.limits.proposalsPerDay: expected a positive integer',
       'sites.www.limits.usdPerDay: expected a positive number of US dollars',
     ])

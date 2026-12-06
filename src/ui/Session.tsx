@@ -1,5 +1,7 @@
-import type { Block } from '../types'
-import { ApiError, useSession } from './api'
+import { useState } from 'react'
+import type { FormEvent } from 'react'
+import type { Block, Session } from '../types'
+import { ApiError, useRunSession, useSendMessage, useSession } from './api'
 import { NotFound } from './App'
 import { Link, sitePath } from './router'
 import { When } from './Tip'
@@ -8,18 +10,97 @@ import { When } from './Tip'
 const EVENT_LABEL: Record<string, string> = {
   created: 'Proposal started',
   session: 'Session started',
+  patch: 'Changes collected',
 }
 
+interface Body {
+  text?: unknown
+  tool?: unknown
+  result?: unknown
+  isError?: unknown
+  status?: unknown
+}
+
+const bodyOf = (b: Block) => (b.body && typeof b.body === 'object' ? (b.body as Body) : {})
 const text = (b: Block) => {
-  const body = b.body as { text?: unknown }
-  return typeof body?.text === 'string' ? body.text : JSON.stringify(b.body)
+  const t = bodyOf(b).text
+  return typeof t === 'string' ? t : JSON.stringify(b.body)
 }
 
-export function SessionPage({ site, id }: { site: string; id: string }) {
+/** A tool's output, folded: it's long, and mostly for checking the agent's work. */
+function JournalBlock({ b }: { b: Block }) {
+  const body = bodyOf(b)
+  if (b.kind === 'tool' && typeof body.result === 'string')
+    return (
+      <li className={`block tool result${body.isError === true ? ' failed' : ''}`}>
+        <details>
+          <summary className="muted">{body.isError === true ? 'Tool error' : 'Tool output'}</summary>
+          <pre>{text(b)}</pre>
+        </details>
+      </li>
+    )
+  if (b.kind === 'tool') return <li className="block tool"><code>{text(b)}</code></li>
+  const status = typeof body.status === 'string' ? body.status : ''
+  return (
+    <li className={`block ${b.kind} ${status}`}>
+      <div className="meta muted">
+        {b.kind === 'user' ? b.author : b.kind === 'agent' ? 'Agent' : 'make-it-so'} · <When t={b.createdAt} />
+      </div>
+      <div className="text">{text(b)}</div>
+    </li>
+  )
+}
+
+/** An event's detail line: a summary for the kinds whose detail is structured. */
+function detailOf(kind: string, detail: string): string {
+  if (kind !== 'patch') return detail
+  const d = JSON.parse(detail) as { turn: number; files: unknown[]; violations: unknown[] }
+  const files = `${d.files.length} file${d.files.length === 1 ? '' : 's'}`
+  return d.violations.length ? `turn ${d.turn}, ${files}, refused` : `turn ${d.turn}, ${files}`
+}
+
+const FINISHED: Session['lifecycle'][] = ['done', 'error', 'archived']
+
+function Controls({ site, session, journal }: { site: string; session: Session; journal: Block[] }) {
+  const run = useRunSession(site, session.id)
+  const send = useSendMessage(site, session.id)
+  const [draft, setDraft] = useState('')
+  const queued = journal.some(b => b.kind === 'user')
+  const submit = (e: FormEvent) => {
+    e.preventDefault()
+    send.mutate(draft, { onSuccess: () => setDraft('') })
+  }
+  return (
+    <form className="panel stack" onSubmit={submit}>
+      <textarea
+        className="input"
+        placeholder={session.lifecycle === 'created' ? 'Add to the request before starting' : 'Reply to the agent, or ask for more changes'}
+        value={draft}
+        onChange={e => setDraft(e.target.value)}
+        rows={3}
+        maxLength={20_000}
+      />
+      <div className="row">
+        <button className="button" type="submit" disabled={send.isPending || !draft.trim()}>
+          {send.isPending ? 'Sending…' : 'Send'}
+        </button>
+        {session.lifecycle === 'created' && (
+          <button className="button primary" type="button" disabled={run.isPending || !queued} onClick={() => run.mutate()}>
+            {run.isPending ? 'Starting…' : 'Start the agent'}
+          </button>
+        )}
+        {(send.error ?? run.error) && <span className="error">{(send.error ?? run.error)!.message}</span>}
+      </div>
+    </form>
+  )
+}
+
+export function SessionPage({ site, id, me }: { site: string; id: string; me: string }) {
   const detail = useSession(site, id)
   if (detail.error) return detail.error instanceof ApiError && detail.error.status === 404 ? <NotFound /> : <p className="error">{detail.error.message}</p>
   if (!detail.data) return null
   const { site: s, session, proposal, journal, events } = detail.data
+  const mine = session.createdBy === me
   return (
     <section>
       <p className="crumbs">
@@ -29,6 +110,7 @@ export function SessionPage({ site, id }: { site: string; id: string }) {
       <p className="muted">
         Started by {session.createdBy} <When t={session.createdAt} /> ·{' '}
         <span className={`chip ${session.lifecycle}`}>{session.lifecycle}</span>
+        {session.attention !== 'ok' && <span className={`chip ${session.attention}`}>{session.attention}</span>}
         {session.visibility === 'draft' && <span className="chip private">private</span>}
       </p>
       <p className="muted">
@@ -41,17 +123,14 @@ export function SessionPage({ site, id }: { site: string; id: string }) {
         <p className="muted">No messages yet.</p>
       ) : (
         <ol className="journal">
-          {journal.map(b => (
-            <li key={`${b.turn}.${b.seq}`} className={`block ${b.kind}`}>
-              <div className="meta muted">
-                {b.kind === 'user' ? b.author : b.kind} · <When t={b.createdAt} />
-              </div>
-              <div className="text">{text(b)}</div>
-            </li>
-          ))}
+          {journal.map(b => <JournalBlock key={`${b.turn}.${b.seq}`} b={b} />)}
         </ol>
       )}
-      <p className="notice">Agent runs aren't enabled yet, so nothing acts on this session. It's recorded, with its proposal.</p>
+      {/* Progress and prompts; a failure is already in the chat. */}
+      {session.attentionMessage && session.lifecycle !== 'error' && (
+        <p className={session.attention === 'blocked' ? 'error' : 'muted'}>{session.attentionMessage}</p>
+      )}
+      {mine && !FINISHED.includes(session.lifecycle) && <Controls site={site} session={session} journal={journal} />}
 
       <h2>History</h2>
       <ol className="events">
@@ -60,7 +139,7 @@ export function SessionPage({ site, id }: { site: string; id: string }) {
             <span className="muted"><When t={e.createdAt} /></span> {EVENT_LABEL[e.kind] ?? e.kind}
             {e.actor && <> by {e.actor}</>}
             {e.sessionId && e.sessionId !== session.id && <> (session {e.sessionId})</>}
-            {e.detail && <>: {e.detail}</>}
+            {e.detail && <>: {detailOf(e.kind, e.detail)}</>}
           </li>
         ))}
       </ol>

@@ -7,7 +7,11 @@ import { makeItSoConfig } from './src/vite'
 export default defineConfig({
   plugins: [
     react(),
-    cloudflare({ configPath: 'dev/wrangler.jsonc' }),
+    cloudflare({
+      configPath: 'dev/wrangler.jsonc',
+      // Session sandboxes need a running Docker daemon, so they're opt-in locally.
+      config: c => (process.env.MIS_CONTAINERS === '1' ? { dev: { ...c.dev, enable_containers: true } } : undefined),
+    }),
     makeItSoConfig({ path: 'dev/make-it-so.jsonc' }),
   ],
   server: {

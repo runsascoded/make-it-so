@@ -61,7 +61,7 @@ async function route(req: Request, env: Env, config: MisConfig, gate: Gate, url:
     return members(req, config, env, member, path.slice('/api/members'.length))
   }
 
-  const m = path.match(/^\/api\/sites\/([^/]+)(\/sessions(?:\/([^/]+))?)?$/)
+  const m = path.match(/^\/api\/sites\/([^/]+)(\/sessions(?:\/([^/]+)(\/run|\/messages)?)?)?$/)
   const summary = m && siteSummary(config, decodeURIComponent(m[1]), member)
   if (!m || !summary) return json({ error: 'not found' }, 404)
   const site = summary.id
@@ -89,7 +89,39 @@ async function route(req: Request, env: Env, config: MisConfig, gate: Gate, url:
     return json(created, 201)
   }
 
-  if (m[3] && method === 'GET') {
+  if (m[3] && m[4] && method === 'POST') {
+    const session = await db.getSession(decodeURIComponent(m[3]), site, viewer)
+    if (!session) return json({ error: 'not found' }, 404)
+    // A session's agent acts for the member who started it, on their budget.
+    if (session.createdBy !== member.email) return json({ error: 'only the member who started a session can use it' }, 403)
+    const proposal = await db.getProposal(session.proposalId, site, viewer)
+    if (!proposal) throw new Error(`session ${session.id} has no visible proposal ${session.proposalId}`)
+    const runner = () => {
+      if (!env.RUNNERS) return null
+      return env.RUNNERS.get(env.RUNNERS.idFromName(session.id)).run({
+        session: session.id,
+        site,
+        member: member.email,
+        proposalId: proposal.id,
+        branch: proposal.branch,
+      })
+    }
+
+    if (m[4] === '/messages') {
+      const text = optString(await jsonBody(req), 'text', MAX_PROMPT)
+      if (!text) return json({ error: 'text is required' }, 400)
+      const at = await db.addMessage(session.id, member.email, text)
+      // A started session takes it up; one not yet started gets it with its first turn.
+      const status = session.lifecycle === 'created' ? null : await runner()
+      return json({ ...at, status }, 201)
+    }
+
+    const status = await runner()
+    if (!status) return json({ error: 'this deployment has no session runners' }, 503)
+    return json({ status }, 202)
+  }
+
+  if (m[3] && !m[4] && method === 'GET') {
     const session = await db.getSession(decodeURIComponent(m[3]), site, viewer)
     if (!session) return json({ error: 'not found' }, 404)
     const [proposal, journal, events] = await Promise.all([

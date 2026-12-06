@@ -1,9 +1,10 @@
-import { applyD1Migrations, createExecutionContext, waitOnExecutionContext } from 'cloudflare:test'
+import { applyD1Migrations, createExecutionContext, runDurableObjectAlarm, waitOnExecutionContext } from 'cloudflare:test'
 import { env } from 'cloudflare:workers'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { validateConfig } from '../src/config'
 import type { MisConfig } from '../src/config'
 import { createApp } from '../src/worker/app'
+import { store } from '../src/worker/store'
 import type { Env } from '../src/worker/env'
 
 const ORIGIN = 'http://localhost'
@@ -393,5 +394,68 @@ describe('sites and sessions', () => {
       status: 400,
       body: { error: 'prompt must be a string' },
     })
+  })
+
+  it('queues messages into the turn the agent will take them in', async () => {
+    await allow(ED, ['www:propose'])
+    const ed = await signIn(ED)
+    const { body } = await json('/api/sites/www/sessions', { method: 'POST', body: {}, cookie: ed })
+    const id = body.session.id
+    const say = (text: unknown, cookie = ed) => json(`/api/sites/www/sessions/${id}/messages`, { method: 'POST', body: { text }, cookie })
+    const db = store(env.DB)
+
+    // Before the agent starts on a turn, messages gather in it; the session hasn't been run, so nothing is poked.
+    expect(await say(' Add the March cleanup ')).toEqual({ status: 201, body: { turn: 1, seq: 0, status: null } })
+    expect(await say('On the events page')).toEqual({ status: 201, body: { turn: 1, seq: 1, status: null } })
+    const claimed = {
+      content: [
+        { type: 'text', text: 'Add the March cleanup' },
+        { type: 'text', text: 'On the events page' },
+      ],
+      nextSeq: 3,
+    }
+    expect(await db.claimTurn(id, 1)).toEqual(claimed)
+    expect(await db.claimTurn(id, 1)).toEqual(claimed)
+    // Once it has, a message waits for the next turn.
+    expect(await say('Also April')).toEqual({ status: 201, body: { turn: 2, seq: 0, status: null } })
+    expect(await db.claimTurn(id, 3)).toBe(null)
+
+    const { body: after } = await json(`/api/sites/www/sessions/${id}`, { cookie: ed })
+    expect(after.journal.map((b: { turn: number; seq: number; kind: string; author: string | null; body: unknown }) => [b.turn, b.seq, b.kind, b.author, b.body])).toEqual([
+      [1, 0, 'user', ED, { text: 'Add the March cleanup' }],
+      [1, 1, 'user', ED, { text: 'On the events page' }],
+      [1, 2, 'status', null, { text: 'The agent is working on it.', status: 'working' }],
+      [2, 0, 'user', ED, { text: 'Also April' }],
+    ])
+
+    expect(await say('  ')).toEqual({ status: 400, body: { error: 'text is required' } })
+    expect(await say(7)).toEqual({ status: 400, body: { error: 'text must be a string' } })
+    await allow(PUB, ['www:approve'])
+    expect(await say('hi', await signIn(PUB))).toEqual({ status: 403, body: { error: 'only the member who started a session can use it' } })
+  })
+
+  it("starts a session's runner for its creator only, which reports a missing sandbox in the journal", async () => {
+    await allow(ED, ['www:propose'])
+    await allow(PUB, ['www:approve'])
+    await allow(ED2, ['events:propose'])
+    const ed = await signIn(ED)
+    const { body } = await json('/api/sites/www/sessions', { method: 'POST', body: { prompt: 'Add the March cleanup' }, cookie: ed })
+    const id = body.session.id
+    const run = (cookie: string) => json(`/api/sites/www/sessions/${id}/run`, { method: 'POST', body: {}, cookie })
+
+    expect(await run(await signIn(PUB))).toEqual({ status: 403, body: { error: 'only the member who started a session can use it' } })
+    expect(await run(await signIn(ED2))).toEqual({ status: 404, body: { error: 'not found' } })
+    expect(await run(ed)).toEqual({ status: 202, body: { status: 'started' } })
+    expect(await run(ed)).toEqual({ status: 202, body: { status: 'running' } })
+
+    // Tests run without Docker, so the runner's first step finds no container, and says so where the member looks.
+    await runDurableObjectAlarm(env.RUNNERS!.get(env.RUNNERS!.idFromName(id)))
+    const after = await json(`/api/sites/www/sessions/${id}`, { cookie: ed })
+    const message = 'this deployment runs no sandbox containers (in local development, start Docker and run `MIS_CONTAINERS=1 pnpm dev`)'
+    expect([after.body.session.lifecycle, after.body.session.attention, after.body.session.attentionMessage]).toEqual(['error', 'blocked', message])
+    expect(after.body.journal.map((b: { turn: number; seq: number; kind: string; body: unknown }) => [b.turn, b.seq, b.kind, b.body])).toEqual([
+      [1, 0, 'user', { text: 'Add the March cleanup' }],
+      [1, 1, 'status', { text: `The sandbox failed: ${message}`, status: 'error' }],
+    ])
   })
 })

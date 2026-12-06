@@ -2,7 +2,7 @@
 
 Agent-editable websites, self-hosted per organization on Cloudflare: an org's members sign in on its site, tell an agent what to change, review a preview, and a publisher approves it. "mis" for short.
 
-Design and status: [`specs/make-it-so.md`](specs/make-it-so.md). Built so far: slice 1, the controller skeleton (sign-in, per-site roles, site config, the database, and a UI for sites, sessions and members). Nothing is deployed.
+Design and status: [`specs/make-it-so.md`](specs/make-it-so.md). Built so far: slice 1, the controller skeleton (sign-in, per-site roles, site config, the database, and a UI for sites, sessions and members), and most of slice 2, the runner (a sandbox container per session running Claude Code, its egress proxy and metering, and the check on what it changes), not yet run against a real container. Nothing is deployed.
 
 ## Local development
 
@@ -28,3 +28,16 @@ Both dev switches work only on loopback hosts. Sign in as `admin@example.org` (t
 pnpm typecheck
 pnpm test         # vitest in workerd, against real D1
 ```
+
+### Running the agent
+
+Session sandboxes are containers, which need Docker, so they're off by default: without them, a session's Start fails with a note in its chat. To run the agent locally, start Docker and run `MIS_CONTAINERS=1 pnpm dev` (the first start builds `runner/Dockerfile`). `dev/.dev.vars` then also needs model access, either directly or through AI Gateway:
+
+```
+ANTHROPIC_API_KEY=…
+# or
+AI_GATEWAY_URL=https://gateway.ai.cloudflare.com/v1/<account>/<gateway>/anthropic
+AI_GATEWAY_TOKEN=…
+```
+
+and, for a site whose repos are private, `GIT_READ_TOKEN` (a GitHub token that can read them; until the GitHub App in slice 4). None of these reach the container: its outbound proxy adds them.

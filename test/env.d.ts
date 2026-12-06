@@ -1,10 +1,12 @@
 import type { D1Migration } from '@cloudflare/vitest-plugin'
+import type { Runner } from '../src/worker/runner'
 
 declare global {
   namespace Cloudflare {
     interface Env {
       AUTH_DB: D1Database
       DB: D1Database
+      RUNNERS: DurableObjectNamespace<Runner>
       AUTH_MIGRATIONS: D1Migration[]
       MIGRATIONS: D1Migration[]
       SESSION_SECRET: string

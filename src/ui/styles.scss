@@ -370,6 +370,30 @@ table.list {
     .text {
       white-space: pre-wrap;
     }
+
+    &.tool {
+      padding: 0.2rem 0.8rem;
+      background: none;
+      border-style: dashed;
+      font-size: 0.85rem;
+    }
+
+    &.tool.failed summary,
+    &.status.error .text {
+      color: var(--danger);
+    }
+
+    &.status {
+      background: none;
+    }
+
+    pre {
+      margin: 0.4rem 0 0;
+      max-height: 20rem;
+      overflow: auto;
+      white-space: pre-wrap;
+      font-size: 0.8rem;
+    }
   }
 }
 

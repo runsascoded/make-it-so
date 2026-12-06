@@ -43,11 +43,34 @@ export interface SessionDetail {
   events: ProposalEvent[]
 }
 
+const sessionUrl = (site: string, id: string) => `/api/sites/${encodeURIComponent(site)}/sessions/${encodeURIComponent(id)}`
+
 export const useSession = (site: string, id: string) =>
   useQuery({
     queryKey: ['session', site, id],
-    queryFn: () => call<SessionDetail>(`/api/sites/${encodeURIComponent(site)}/sessions/${encodeURIComponent(id)}`),
+    queryFn: () => call<SessionDetail>(sessionUrl(site, id)),
+    // Follow the agent while it works; a session waiting on its member changes only when they act.
+    refetchInterval: q => {
+      const s = q.state.data?.session
+      return s?.lifecycle === 'running' && s.attention === 'ok' ? 2_000 : false
+    },
   })
+
+export function useRunSession(site: string, id: string) {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: () => call<{ status: 'started' | 'running' | 'failed' }>(`${sessionUrl(site, id)}/run`, { method: 'POST', body: {} }),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ['session', site, id] }),
+  })
+}
+
+export function useSendMessage(site: string, id: string) {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: (text: string) => call<{ turn: number; seq: number }>(`${sessionUrl(site, id)}/messages`, { method: 'POST', body: { text } }),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ['session', site, id] }),
+  })
+}
 
 export function useCreateSession(site: string) {
   const qc = useQueryClient()

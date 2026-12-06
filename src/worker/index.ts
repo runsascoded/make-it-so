@@ -5,6 +5,7 @@ import { createApp } from './app'
 import type { Env } from './env'
 import { handleOutbound } from './outbound'
 import type { OutboundProps } from './outbound'
+import { runnerClass } from './runner'
 
 /** The sandbox's egress (`outbound.ts`), bound per intercepted host by the session Durable Object via `ctx.exports`. */
 export class Outbound extends WorkerEntrypoint<Env, OutboundProps> {
@@ -18,5 +19,8 @@ export class Outbound extends WorkerEntrypoint<Env, OutboundProps> {
     })
   }
 }
+
+/** The session Durable Object (`runner.ts`), bound as `RUNNERS`. */
+export const Runner = runnerClass(config)
 
 export default createApp(config)

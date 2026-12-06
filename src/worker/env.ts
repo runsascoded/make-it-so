@@ -1,9 +1,13 @@
+import type { Runner } from './runner'
+
 export interface Env {
   ASSETS: Fetcher
   /** `@open-athena/auth`'s tables: sessions, allowlist, pending email codes, access log. */
   AUTH_DB: D1Database
   /** make-it-so's tables (`migrations/`). */
   DB: D1Database
+  /** The session Durable Objects, each owning a sandbox container (`runner.ts`). */
+  RUNNERS?: DurableObjectNamespace<Runner>
   SESSION_SECRET: string
   /** Emailed codes, in bundled identity mode. Without both, email codes are off (503). */
   RESEND_API_KEY?: string
