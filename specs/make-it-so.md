@@ -51,7 +51,7 @@ Nothing combines editors without GitHub accounts, an existing custom codebase, a
 15. **GitHub stays a good place to work.** make-it-so must not recreate a worse GitHub user layer, with one bot posting for everyone. Commits are authored by the requesting member, with the agent as co-author; members can link GitHub accounts; the PR carries a tidy summary, not the chat (see GitHub). (Ryan's concern and commit-author idea; the details are the EPC session's.)
 16. **Sign-in: the org's login host if it has one, else a bundled one** on `login.<org-domain>` (see Identity). (Ryan asked whether orgs would differ this way; this is the EPC session's answer.)
 17. **Loom: copy what fits rather than reinvent it** (see Prior art: Loom).
-18. **Production deploys from the public repo** (Ryan chose option B for EPC, 2026-12-05; make-it-so's default for sites with a public repo). The public repo is then literally the source of the live site, and make-it-so's reference deployment. The private repo gets a second, preview-only Worker. Sites without a public repo deploy production from the private one.
+18. **Production deploys from the public repo** (Ryan chose option B for EPC, 2026-12-05; make-it-so's default for sites with a public repo). The public repo is then literally the source of the live site, and make-it-so's reference deployment. The private repo gets a second, preview-only Worker, `<site>-preview` (see Previews); the production Worker's branch builds are off. Sites without a public repo deploy production from the private one.
 
 ## Shape
 
@@ -130,7 +130,11 @@ Proposed by the EPC session and confirmed by Ryan (2026-12-05):
 
 - **Session previews**: the container's dev server, live while the session is, at `<session>.<preview-domain>`. Each org gets a cheap separate preview domain: path-based `workers.dev/previews/<name>/` breaks absolute URLs, per-session hostnames need a wildcard route on a zone, Universal SSL covers only one subdomain level, and a separate domain keeps preview code away from the production domain's cookies. Previews sign in through an `@open-athena/auth` preview client, whose one-label wildcard callback fits exactly. A session ends by pushing its branch, which the site's build turns into the durable proposal preview.
 - **Proposal previews**: the site's own branch build of the PR, durable, by the private repo's preview-only Worker (decision 18), whose preview bindings hold no production data or third-party keys. Agent-authored PRs on a private repo don't need `prvw`'s untrusted-PR gate (`pull_request_target`, `/preview <sha>` approvals), because the PR author is the pipeline itself.
-  - Workers Builds builds non-production branches and gives a preview URL (what EPC uses today), or Worker Previews (`wrangler preview`, Wrangler ≥ 4.135, 2026-09), which don't inherit production settings.
+  - **The preview Worker** (EPC session, 2026-12-05; EPC is the reference): `<site>-preview`, whose Workers Builds builds every branch of the private repo with `wrangler deploy --env preview` / `wrangler versions upload --env preview`. The site's `wrangler.jsonc` gets an `env.preview` with:
+    - `routes: []`, which is required: `routes` is inherited, so without it a preview deploy would claim production's custom domains;
+    - its own D1;
+    - no production secrets, plus site-specific switches (EPC: `SIGNUP_CC = "off"`, so preview signups are recorded but never sent to Constant Contact).
+  - Cloudflare's Worker Previews (`wrangler preview`, Wrangler ≥ 4.135, 2026-09; the "Previews Base" settings) could isolate previews within one Worker, but Workers Builds connects one repo per Worker, so the private/public split needs two Workers anyway.
   - Pages projects: branch `pr-N` hosts.
 
 What make-it-so takes from `prvw` and `@open-athena/auth`:
@@ -241,7 +245,7 @@ make-it-so is deployed and operated, not just installed. The org's config repo p
 | Cloudflare API token (bootstrap) | console; skill tees it up for the user to click Create |
 | GitHub App | the App Manifest flow (one confirm click; Loom's `loom setup github-app` is the reference), then install on the org's repos |
 | Private and public repos, `main` ruleset (PR, squash only, approval check) | `gh` API, from `mis up` |
-| Builds: production from the public repo; a preview-only Worker from the private repo, with its own preview bindings | Workers Builds; connecting a repo is a console step (skill) |
+| Builds: production from the public repo (branch builds off); `<site>-preview` from every branch of the private repo, with `env.preview` and its own D1 | `wrangler` for the preview Worker and D1; connecting a repo to Workers Builds, and Cloudflare's GitHub app's repo access, are console steps (skill) |
 | Resend domain + DNS | `@open-athena/auth`'s Resend provisioning script |
 | Google OAuth client (optional) | console click-set; skill drives it, user clicks Create |
 | Login host clients, or the bundled broker and its clients | `@open-athena/auth` provider + `oa-client.mjs` |
@@ -325,7 +329,7 @@ Loom (`marin-community/loom`) is OA's session orchestrator for coding agents, li
 4. GitHub App and PR sync: create and update the proposal's PR; commit patches authored by the member; the status comment; approval check runs; webhooks into proposal events; GitHub account linking.
 5. Proposal previews: EPC's Workers Builds branch previews, gated by sign-in through the broker; the Worker preview host gap resolved upstream.
 6. Approve → squash merge → push `main` to the public repo, which deploys production; importing public PRs.
-7. `mis init` / `mis up` and the setup skills. Then stand up EPC: the private `embankmentjc/www-dev` (created by the EPC session on 2026-12-05, holding the public repo's four branches at the same commits), with a preview-only Worker building its branches, while production keeps building from `embankmentjc/www`, which mirrors `main`. Then HCCS.
+7. `mis init` / `mis up` and the setup skills. Then stand up EPC: the private `embankmentjc/www-dev` (created by the EPC session on 2026-12-05, holding the public repo's four branches at the same commits), with a preview-only Worker building its branches, while production keeps building from `embankmentjc/www`, which mirrors `main`. Done ahead of this slice by the EPC session, as the reference: Worker `epc-www-preview` and D1 `epc-preview` are live, and `env.preview` is in `www-dev` commit `2284928`. Pending: Cloudflare's GitHub app getting access to `www-dev` (Ryan's GitHub passkey), then connecting `epc-www-preview` to it and turning off `epc-www`'s branch builds. Then HCCS.
 8. Session browsing and publishing; staged reviews; the usage view.
 9. Direct text edits.
 
