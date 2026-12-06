@@ -1,0 +1,297 @@
+# make-it-so: agent-editable sites, self-hosted per org
+
+Status: design, 2026-12-05, revised twice the same day: after Ryan's review, then with his follow-up decisions and a review of Loom. Nothing built. No GitHub repo yet (`runsascoded/make-it-so` and `make-it-so` on npm are free); Ryan hasn't okayed creating repos. "mis" is the short name, and the CLI's alias.
+
+Sources:
+
+- `~/c/epc/www/specs/agent-intake.md`: EPC's prototype (core, email adapter, GitHub dispatch, three-job workflow, path allowlist; built and tested, never run end to end). Parts are stale since EPC moved to a Cloudflare Worker and Cloudflare DNS on 2026-11-25.
+- `~/c/hccs/hccs.dev/specs/shared-site-editing.md` (2026-10-20): market survey and the "one small controller, kept apart from the sites it edits" direction.
+- `~/c/oa/prvw/specs/prvw.md` (2026-11-18, untracked, nothing built): the PR-preview toolkit survey and proposal.
+- `@open-athena/auth` (`~/c/oa/auth`), used as a dependency.
+- Loom (`~/c/marin-community/loom`, `u/main` at `73761c1`; live at loom.oa.dev) and Marina's `AgentPanel` (`~/c/oa/marin/infra/marina/web/`): see Prior art: Loom.
+- transcripts (`~/c/oa/transcripts`): session storage on D1 behind `@open-athena/auth`, redaction, share links, drafts.
+
+## Goal
+
+The cheapest, most self-hosted way for a small organization's people to change its website by talking to an agent on the site itself: they point at what to change and describe it, see the result on a preview within seconds, iterate privately, and a designated person publishes it. It runs entirely on the org's own accounts, with the marginal cost of an edit being roughly its model tokens.
+
+Editors need no GitHub account, and the ones who have one can keep working on GitHub. The site stays an ordinary repo with ordinary hosting; make-it-so is the editing, review and publishing layer, plus the tooling to deploy and operate it.
+
+Initial orgs: EPC (embankment.org), HCCS, 380NWK (HOA), probably BikeJC and Streetspace NJ.
+
+### Market check (2026-12-05)
+
+Nothing combines editors without GitHub accounts, an existing custom codebase, and self-hosting on the org's own accounts. The short pitch: an open, self-hostable, serverless Builder.io Fusion.
+
+- **Builder.io Fusion** comes closest: existing repos, visual and prompt edits, PRs, path scoping, roles. Hosted, about $24–50 per user per month.
+- **Netlify Agent Runners**: needs Netlify hosting and a Netlify seat per proposer.
+- **Onlook**: open source, but Next.js + Tailwind only.
+- **Cloudflare VibeSDK**: open source and deploys to your own Cloudflare account, but generates new apps; it doesn't review edits to an existing site. Pieces may be reusable.
+- **Claude Design** (an artifact type in Claude since 2026-12-01): chat beside a canvas, shared editors. Hosted on claude.ai, with no repo, PRs or publishing to the org's domain.
+- **Claude in Chrome** isn't a base either: each user needs their own Claude subscription, it acts on the rendered page rather than the code, and it has no review step or shared log.
+- Bolt, Lovable and v0 are their own editors with per-seat pricing; CloudCannon is a paid Git CMS; self-hosted agent-to-PR tools (ProPR) assume GitHub users.
+- Cloudflare has the pieces (Sandbox, Worker Previews, VibeSDK) but no product.
+
+## Decisions (Ryan, 2026-12-05)
+
+1. **Repo** `runsascoded/make-it-so` (not created yet).
+2. **Per-org deployment, no shared infrastructure.** Each org has its own Cloudflare account (Workers Paid, $5/month, is assumed), Resend account, Anthropic organization, and sign-in. Nothing assumes global state shared across orgs.
+3. **Deployed and operated, from a pinned release.** An org's config repo pins a make-it-so release, the way apps pin `@open-athena/auth`. `mis init` scaffolds it, `mis up` reconciles its infrastructure, and upgrading is bumping the pin and re-running `mis up` (see Operating). make-it-so uses `@open-athena/auth` and `prvw` the same way: as a user, not a fork. Gaps found in either go upstream as specs in those repos.
+4. **A private working repo; the public repo gets what goes live.** Each site's working repo is private (`<org>/www-dev`), so iteration, discarded ideas and draft copy stay private. After each successful production deploy, the existing public repo gets one commit with the deployed tree and a rewritten message (see Publishing). Some sites stay private entirely.
+5. **Proposals sync both ways with PRs.** Each proposal is backed by a PR in the private repo. Agent changes are pushed to it; a developer's commits and comments on it show up in the proposal.
+6. **Setup is IaC plus agent skills.** Scripts and APIs where they exist; Claude Code skills that drive the browser for console-only steps.
+7. **make-it-so owns {user}×{agent} access.** Per-user metering, rate limits and budgets, enforced before each model call, with its own usage view. A core value-add, not something to approximate with per-user API keys (see Model access).
+8. **Agents run in Cloudflare Sandbox.** Session transcripts never go into GitHub Actions logs; Actions is used, if at all, only on private repos.
+9. **The primary UX is a chat on the live site**, for signed-in editors, with an element picker and a live preview: the site's dev server in the sandbox, hot-reloading as the agent edits. The live preview is in v0 (see Editing).
+10. **Sessions are first-class**: every session is logged and browsable, linked to its PRs, commits and previews, and private until published.
+11. **The agent builds and runs the site's tests** in the sandbox before proposing. (The EPC session's recommendation; Ryan was undecided.)
+12. **Direct text edits** are specced as a later slice; v0 is the element picker plus telling the agent the text.
+13. **`prvw` lives in Open-Athena.**
+14. **Model keys.** v0 uses API keys from Ryan's Anthropic Console org, one workspace per org. Once there is real use, each org gets its own Console organization on API billing only (no subscription).
+15. **GitHub stays a good place to work.** make-it-so must not recreate a worse GitHub user layer, with one bot posting for everyone. Commits are authored by the requesting member, with the agent as co-author; members can link GitHub accounts; the PR carries a tidy summary, not the chat (see GitHub). (Ryan's concern and commit-author idea; the details are the EPC session's.)
+16. **Sign-in: the org's login host if it has one, else a bundled one** on `login.<org-domain>` (see Identity). (Ryan asked whether orgs would differ this way; this is the EPC session's answer.)
+17. **Loom: copy what fits rather than reinvent it** (see Prior art: Loom).
+
+## Shape
+
+```
+editor signs in (oa/auth) on the live site → opens the chat, picks elements, describes the change (+ attachments)
+  → session (Durable Object): streams events to viewers; logged to D1/R2
+  → sandbox: checkout of the proposal branch, the agent, the site's dev server (hot-reloading preview), build + tests
+  → controller: judges the agent's patch against the site's allowlist, commits it to the proposal's PR (authored by the editor)
+  → the site's own branch build gives a durable preview URL, gated by sign-in
+  → others review the preview and the session; follow-ups continue it, or start another session on the same PR
+  → a publisher approves a specific head SHA (a check run the `main` ruleset requires) → merge → production deploy
+  → after a successful deploy: one commit to the public repo
+```
+
+**One deployment per org, serving that org's sites.** A deployment is a small config repo holding `make-it-so.jsonc` and `wrangler.jsonc`, pinning the make-it-so version. Per site: private and public repos (or no public one), base branch, editable-path allowlist, publish exclusions, dev/build/test commands, preview method, system prompt, publishers, per-user limits. One org's people sign in once for all of its sites.
+
+**The controller is a separate Worker from the site**, deployed from the make-it-so package, never from a repo an agent can edit. Otherwise an agent could change the code that authorizes its own changes. Same Cloudflare account as the site, different Worker. In orgs without a login host, it also serves the org's sign-in (see Identity).
+
+### Editing
+
+- **Chat on the live site.** Signed-in editors see a chat panel on the site. It talks to the session's Durable Object, which streams events (agent messages, tool calls, file changes, build and test results) to everyone viewing the session. Marina's `AgentPanel` is the starting point (see Prior art: Loom).
+- **Live preview (v0).** The sandbox runs the site's dev server on the session's working tree, so the preview hot-reloads within seconds of an edit. It is served through the controller, behind sign-in.
+- **Element picker.** Clicking an element on the page (live site or preview) sends its text, selector and, where the build can provide one, source location into the chat, as bounded page context marked as untrusted data.
+- **A system prompt per site**, with guardrails: what the agent may change, tone, when to hand off to a developer. It is a Loom-style restricted profile. The prompt guides; the hard limits (allowlist, no write credentials, approval to publish) are enforced outside the model.
+- **Direct text edits (later slice).** Edit a text element in place and get a commit without an agent run. Needs a mapping from rendered text back to source; until then the picker plus "change this to …" covers it.
+
+### Sessions
+
+A session is the record of who asked for what, and what the agent did about it.
+
+- Stored per org: an index in D1, the chat journal in the session's Durable Object (and D1/R2 for history), attachments in R2.
+- Linked to its proposal: the PR, commits and preview deploys. A proposal can have several sessions (iterations, different editors).
+- A private draft until published, like transcripts.oa.dev drafts: visible to the editor who started it and the site's publishers. Publishing makes it visible within the org, never on the public repo.
+- Browsable: sessions per site and per person; each proposal page lists its sessions.
+- Lifecycle, journal, history and review contracts follow Loom's (see Prior art: Loom).
+
+### Runner
+
+Each session gets a Cloudflare Sandbox (Containers) in the org's account, started by the controller:
+
+- A checkout of the proposal branch (or of `main` at a pinned SHA, for a new proposal), with read-only Git credentials.
+- The agent behind an ACP adapter (Agent Client Protocol, as Loom uses), so Claude Code, Codex or another ACP agent can stand in; the session's journal is built from its events.
+- Agent configuration (system prompt, tool permissions) comes from the site's make-it-so profile and the base branch's trusted checkout, never from the proposal branch.
+- The site's dev server for the live preview, and its build and tests, run before a patch is proposed.
+- **Nothing worth stealing.** The agent has a shell, so assume anything in the sandbox can leak: no GitHub write credential, no production secrets, and no Anthropic key. Model calls go through the controller (`ANTHROPIC_BASE_URL` pointed at it, with a short-lived per-session token), which is where per-user limits are enforced. Egress is limited to the package registry and the controller where the platform allows it.
+- Idle sandboxes stop and resume from the branch and the journal (Loom's suspend/wake).
+- Output is a patch; the controller judges and commits it.
+
+Not taken:
+
+- **GitHub Actions.** Logs on public repos are public. On private repos it works, but each run costs minutes, takes 30–60s to start, and keeps no session between turns, which a chat needs. EPC's three-job workflow stays as a reference.
+- **Anthropic Managed Agents.** Not self-hosted; session data would live at Anthropic.
+
+### Previews
+
+- **Session previews**: the sandbox's dev server, live while the session is, served through the controller behind sign-in.
+- **Proposal previews**: the site's own branch build of the PR, durable. Agent-authored PRs on a private repo don't need `prvw`'s untrusted-PR gate (`pull_request_target`, `/preview <sha>` approvals), because the PR author is the pipeline itself.
+  - Workers Builds builds non-production branches and gives a preview URL (what EPC uses today), or Worker Previews (`wrangler preview`, Wrangler ≥ 4.135, 2026-09), which don't inherit production settings.
+  - Pages projects: branch `pr-N` hosts.
+
+What make-it-so takes from `prvw` and `@open-athena/auth`:
+
+- **Sign-in on proposal previews.** The site's server code (which the allowlist keeps agents out of) checks an `@open-athena/auth` session. Previews sign in through the org's broker as preview clients (`preview: true`, one-label wildcard callback, consent page showing the PR via `previewSource`).
+- **Gap: Worker preview hosts.** Preview-client callbacks are `https://*.<suffix>/…` with one wildcard label, designed for `pr-N.<project>.pages.dev`. Worker preview URLs sit under the account-wide `<account>.workers.dev`, so one wildcard would admit every Worker in the account. Needs either a per-Worker pattern in `@open-athena/auth` (e.g. `*-<worker>.<account>.workers.dev`) or a dedicated preview hostname. This is the one upstream ask to `oa/auth` so far.
+- **Host detection, retire, receipts.** `prvw`'s `isPreviewHost`, ownership-checked retire and PR comment/receipt code, if `prvw` is built; otherwise their equivalents live here until it is.
+
+### Proposals and PRs
+
+- PR = code state; D1 = proposal metadata, sessions, attachments, approvals. The proposal page shows the PR's commits and comments (webhooks), and a developer's pushes are in the branch the next session checks out.
+- An approval is bound to a head SHA: make-it-so records who approved it and posts a check run on that SHA, which the `main` ruleset requires. A new commit has no check, so it voids the approval.
+- Attachments: R2, keyed by session, with size and type caps. The sandbox fetches them into a workspace directory excluded from the patch, unpacks archives with path-traversal guards, and never executes them.
+- Events: append-only `proposal_events`, the answer to "who asked for this and when".
+
+### GitHub
+
+GitHub stays a first-class place to work for the people who use it.
+
+- **Commits**: the author is the requesting member, the committer is the GitHub App, and an agent `Co-Authored-By` trailer credits the model.
+- **Commit addresses**: a member's GitHub noreply address if they've linked a GitHub account (so GitHub shows their avatar and profile), otherwise an org-scoped pseudonymous address on a domain that receives no mail. Their real email only if they opt in. The same rule applies in the private repo, so a member's address doesn't change when credit reaches the public repo.
+- **Linking a GitHub account** goes through the GitHub App's own user authorization (Loom's "one registration, not two"), not a separate OAuth app. Linked members are @-mentioned and get review requests, and their PR comments sync back into the proposal, so they can work on the PR directly.
+- **The PR stays tidy**:
+  - an agent-written description, attributed to the requester and kept current (Loom's session doc)
+  - one status comment the App edits in place (Loom's status card)
+  - recorded approvals: who approved which SHA
+  - links to the sessions
+- The chat stays in make-it-so; it is not mirrored into PR comments.
+
+### Publishing
+
+The private repo is where work happens; the public repo receives what goes live.
+
+- After each successful production deploy, make-it-so writes one commit to the public repo: the deployed tree minus the site's publish exclusions (e.g. `specs/`), with a message make-it-so writes (the proposals included and their summaries; no request text). Its parent is the previous public commit, so the public history is one commit per deploy.
+- Credit: `Co-Authored-By` trailers for the members whose changes it includes, by the address rule above.
+- Invariant, checked on every publish: the public tree equals the private `main` tree at the deployed SHA, minus exclusions. A trailer records that SHA, linking the two histories.
+- Never proposal branches or intermediate commits. A public push can't be undone, so exclusions and message rules are tested.
+- Existing public repos (EPC's `embankmentjc/www`) keep their history and continue from it; the private repo starts as a copy of that history.
+- PRs opened on the public repo are imported into the private repo as proposals, crediting their authors; the public PR is closed with a link once the change is published.
+
+## Trust
+
+Carried over from EPC's prototype, which the HCCS survey reviewed, and adjusted for an agent with a shell:
+
+- `main` requires a PR (repository ruleset) and make-it-so's approval check; only a publisher can approve.
+- Nothing holding a write credential runs code the agent wrote. The sandbox returns a patch; the controller applies it to the index only and judges it against the site's allowlist from a trusted checkout of `main` (`check-paths.mjs`, with exact tests).
+- The agent may run anything inside its sandbox (build, tests, dev server), and the sandbox holds nothing worth stealing (see Runner).
+- The patch is the boundary. Default allowlist (EPC's): page/component sources, styles, images and PDFs; never server code, build config, workflows, package manifests, routes, `_headers`/`_redirects`, SVG or HTML under `public/`, agent configuration, symlinks or executables. A broader request goes to a developer.
+- Previews carry no production secrets and require sign-in.
+- Chat text, page context and attachments are data: they reach the agent as conversation and files, marked as untrusted, never interpolated into a shell command or the system prompt.
+- The GitHub credential is a GitHub App installed on the org's repos, with Contents and Pull requests write (and Checks write, for approvals) on the configured repos only. Only the controller holds it.
+
+## Identity
+
+`@open-athena/auth`, in one of two modes:
+
+- **The org has a login host** (OA has `login.oa.dev`): make-it-so registers its controller and each site's previews as clients of it (`oa-client.mjs`, client management API) and runs no login service of its own.
+- **It doesn't** (EPC, HCCS, the HOA, BikeJC and SPNJ to start): the controller mounts `@open-athena/auth` as a library, with `authRoutes` for sign-in and `oidcProviderRoutes` for the broker, each with its own D1. It is served on `login.<org-domain>`, so the org's later apps can use it as their login too. Co-locating needs no upstream change.
+
+Either way:
+
+- **Email codes are the default.** Board members use Gmail, Yahoo, employer and other addresses; email codes need no OAuth client at all. Resend, provisioned by `@open-athena/auth`'s script (fully scriptable; needs the zone on Cloudflare, which EPC now is).
+- **Google sign-in is optional**: one Google OAuth client per org, for the broker. Google has no API for creating these (`oa/auth` `specs/done/oauth-client-iac.md`), so it's a console click-set a setup skill drives. Apps and previews behind the broker then register as broker clients programmatically, with no further Google clients.
+- `login.oa.dev` admits only `openathena.ai`, so it's the login host only for OA's own sites.
+- Scopes per site: `<site>:propose`, `<site>:approve`, via `allowed_emails` / `allowlistPolicy` and `<AllowlistPanel>`.
+- Emailed approve links follow `@open-athena/auth`'s decision-link design (signed verb + id, confirm page on GET, commit on POST).
+
+## Model access and cost
+
+make-it-so meters and limits model use per user, because Anthropic's controls are per workspace.
+
+- **What Anthropic offers** (checked 2026-12-05):
+  - The Console and the Usage & Cost API break usage down by key (`group_by[]=api_key_id`) and by workspace.
+  - Rate and spend limits are per workspace, not per key. Rate limits can only be set in the Console (the Rate Limits API is read-only); spend limits via the Admin API (needs an Admin key).
+  - Keys can only be created in the Console; no Admin API create endpoint was found.
+- **So per-user limits live in make-it-so.** Every model call goes through the controller, which checks the user's rate limit and budget (a Durable Object per user, or D1) before forwarding with the deployment's key, and records the response's token usage against user, session and site. A usage view per site and per user is part of the product; Loom's per-session cost and context meter in the composer is a good model for the per-session part.
+- **Per-user keys are optional**, only for per-user graphs in the Console; nothing depends on them.
+- Per org: an Anthropic Console organization on API billing, one workspace per deployment, with a workspace spend limit as a backstop.
+- Never a Claude subscription token: subscriptions are per-person; other people's runs go on API billing.
+- Fixed costs per org: Workers Paid ($5/month). Sandbox (Containers) time is billed beyond what Workers Paid includes; at this scale it should be small. Everything else (Workers, Durable Objects, D1, R2, Resend's free tier, GitHub's free plan) fits free tiers; model tokens scale with edits.
+
+## Operating
+
+make-it-so is deployed and operated, not just installed. The org's config repo pins a release.
+
+- `mis init`: scaffold the config repo (`make-it-so.jsonc`, `wrangler.jsonc`), prompting for the org's sites.
+- `mis up`: reconcile infrastructure to the config, idempotently, with a dry run first. Re-run whenever the config or the pinned version changes. (Loom reconciles a declarative deployment manifest the same way.)
+- Upgrade: bump the pin, then `mis up`.
+- Console-only steps are skill-guided pauses. `init` and `up` stop at them; a Claude Code skill drives the console in the right browser profile up to the final irreversible click (the `/tee` pattern) and reads back non-secret outputs; `up` resumes once the step's output exists. Secrets go straight from the console into `wrangler secret put`, never through chat.
+
+| Step | How |
+|---|---|
+| Cloudflare: Worker, Durable Objects, D1, R2, Sandbox, migrations, secrets | `wrangler`, from `mis up` |
+| Cloudflare API token (bootstrap) | console; skill tees it up for the user to click Create |
+| GitHub App | the App Manifest flow (one confirm click; Loom's `loom setup github-app` is the reference), then install on the org's repos |
+| Private and public repos, `main` ruleset (PR + approval check) | `gh` API, from `mis up` |
+| Resend domain + DNS | `@open-athena/auth`'s Resend provisioning script |
+| Google OAuth client (optional) | console click-set; skill drives it, user clicks Create |
+| Login host clients, or the bundled broker and its clients | `@open-athena/auth` provider + `oa-client.mjs` |
+| Anthropic Console org, workspace, key, workspace rate limits | console; skill tees it up; spend limit via Admin API |
+| Allowlist: first publishers and editors | `mis` CLI or `<AllowlistPanel>` |
+
+## Prior art: Loom
+
+Loom (`marin-community/loom`) is OA's session orchestrator for coding agents, live at loom.oa.dev. It's one Rust binary: a REST + SSE server, a Vue dashboard, a CLI and MCP adapters. It keeps its state in sqlite, runs agents in git worktrees under detached per-session supervisors on its host, and drives them over ACP. loom.oa.dev runs as Docker Compose on a GCE VM (Pulumi stack in `~/c/oa/marin/infra/loom/`), signing people in with GitHub OAuth, a password, or GitHub org membership. Reviewed 2026-12-05: the README, `docs/` (architecture, session lifecycle, session history, artifacts, restricted sessions, MCP profiles, GitHub trigger, UI, configuration), Marina's `AgentPanel` and `loomAgent.ts`, and the live dashboard.
+
+**Adopt (use as is):**
+
+- **ACP** as the agent protocol, so the agent is swappable (Claude Code, Codex, Gemini via Antigravity) and its event stream is a standard one.
+- **Loom itself only where an org already runs it.** For OA's own sites, a Loom runner could stand in for Sandbox through the same API Marina's panel uses (launch, prompt, stream, interrupt). Keep the runner interface narrow enough for that adapter, but not in v0.
+
+**Copy (contracts and designs; code where the license allows):**
+
+- **The embedded panel** (`marin/infra/marina/web/AgentPanel.vue`, `loomAgent.ts`; Apache-2.0):
+  - It calls the agent service cross-origin with credentialed CORS. Only the session operations allow it (identity, launch, state, chat snapshot and stream, prompt, interrupt, permission answers), and only from an exact-origin allowlist (`browser.allowed_origins`).
+  - The page-context envelope: sorted JSON capped at 16 KiB, marked as untrusted page data, with the user's request in its own tag, so the transcript shows only the user's words.
+  - Starter prompts, inline permission answers, and "Open in Loom".
+  - This is make-it-so's widget, with the element picker adding to the page context.
+- **The chat journal and its stream.**
+  - Blocks are keyed `(session, turn, seq)` with kinds such as user message, agent message, tool call and permission request, and are written idempotently.
+  - Snapshots page back with an older-than cursor.
+  - SSE events are `block`, `delta`, `tool`, `turn`, `queue` and `resync`.
+  - This is the session Durable Object's model.
+- **Session history** (`docs/session-history.md`): list and literal search over normalized records, with kinds and role filters, offset paging and stable record cursors. It serves both session browsing and agent recall.
+- **Two status axes** (`session-lifecycle.md`): a mechanical lifecycle (created, running, suspended, done, error, archived) kept separate from the agent's attention signal (ok, attention, blocked, plus a one-line message). Also suspend/wake with idle suspend, and capturing a normalized transcript on archive.
+- **Composer semantics**: a new message stops the running turn and becomes the next one; queued feedback can be edited or cancelled; permission requests render inline.
+- **Restricted profiles** (`restricted-sessions.md`, `mcp-profiles.md`):
+  - A profile is a template, resolved into a snapshot stamped on each session, so later edits don't change running sessions.
+  - Org-owned opening instructions, with `{{ goal }}` placement.
+  - Tool access as pinned capability groups.
+  - No repository-controlled agent configuration.
+  - Unmatched permission requests are rejected.
+  - Credentials stay server-side.
+  - make-it-so's per-site system prompt and tool policy are such a profile.
+- **Staged reviews** (`artifacts.md`): a private draft review on an exact subject version (an artifact revision, or the change set), with anchored comments. One Submit freezes the review and delivers it to the agent as a single turn. This is how publishers comment on a preview or diff.
+- **The session doc**: a versioned document the agent keeps current and people can edit; an edit reaches the agent at its next turn. This becomes the PR description and the proposal summary.
+- **The GitHub status card** (`github-trigger.md`): one comment edited in place, with a timestamped status trail and links, so subscribers aren't spammed. Real comments only when a person is needed.
+- **GitHub App hygiene**:
+  - App creation through the manifest flow.
+  - The App's OAuth client also serves GitHub sign-in and account linking.
+  - Short-lived per-installation tokens.
+  - Webhooks verified by HMAC and deduplicated on the delivery id, handled after a fast `200`.
+  - Triggers authorized against the same allowlist as sign-in; repo write access isn't a grant.
+- **Scratch**: inbound attachments validated server-side (file count, per-file and total size, names). Artifacts are outbound.
+- **Settings precedence**: runtime override, then deployment default, then built-in default. A declarative deployment manifest reconciled on deploy.
+- Worth considering: the **operation registry**. One declaration per operation yields its REST route, schema, CLI command, MCP tool and authorization. In TypeScript that would be one schema-declared operation projected to a Hono route, the `mis` CLI and an MCP tool.
+
+**Doesn't fit:**
+
+- **Deployment shape.** Loom needs a VM: sqlite on local disk, git worktrees, detached supervisors, Docker. make-it-so is serverless per org on Cloudflare, with Durable Objects and D1 instead of sqlite and Sandbox containers instead of worktrees and supervisors. A VM per org would cost more than Workers Paid and would need someone to operate it.
+- **Identity.** GitHub OAuth, passwords and org membership assume developers. make-it-so's editors mostly have no GitHub account, so they sign in with `@open-athena/auth` email codes.
+- **Audience and surface.** Loom is a dense, keyboard-first operator workbench, built around fleets, shells, code-server, inter-agent channels, the issue backlog, watches and Slack. make-it-so's editors are board members, and the UI is a chat on their own site. Most of Loom's surface is out of scope.
+- **Credentials in the session.** Loom's ordinary sessions push with the user's stored GitHub token or the App broker. make-it-so's agent never holds a write credential, and patches are judged outside the sandbox.
+- **Per-user limits.** Loom has per-profile concurrency and turn budgets and shows per-session cost, but no per-user budgets or rate limits; those are make-it-so's addition.
+
+**License.** The Loom repo is public but has no license file, so its code can't be copied as is. Ask its maintainers for one (Apache-2.0, like marin); until then copy contracts and designs, not code. Marina's `AgentPanel` is in marin, which is Apache-2.0.
+
+## Relationship to existing code
+
+- **EPC's prototype** (`~/c/epc/www/functions/_lib/intake/`, `.github/workflows/agent-intake.yml`, `.github/scripts/check-paths.mjs`): the core, store, types, path allowlist and its tests move here. The email adapter is kept but optional (inbound email is still second, if requested). The Actions dispatch and workflow stay in EPC as reference only. EPC's own copy is deleted once EPC adopts make-it-so.
+- **`prvw`** (`Open-Athena/prvw`): a library make-it-so uses for preview hosting concerns, not an umbrella brand. Its spec stands (two lineages, disky's `cf-preview` as the base). Building it is its own project; make-it-so shouldn't block on it.
+- **`@open-athena/auth`**: dependency. Upstream asks: the per-Worker preview-host pattern; `provision-pages-client.mjs --preview` (already noted in the `prvw` spec); whatever a multi-site scope model needs.
+- **Loom, Marina, transcripts**: see Prior art: Loom. Marina's `AgentPanel` is the widget's starting point.
+
+## First slices
+
+1. Controller skeleton: `@open-athena/auth` sign-in (bundled, with email codes; or as a client of an existing login host), allowlist with per-site scopes, site config, D1 schema (sessions, chat journal, proposals, events, usage; ported from EPC where it applies).
+2. Sandbox runner and model proxy: start a sandbox on a branch, run the agent over ACP with the site's profile, meter and limit per user, build and test, return a patch; controller-side allowlist check.
+3. Chat, the session Durable Object, and the live preview from the sandbox's hot-reloading dev server: on a controller page first, then the widget on the live site (from Marina's `AgentPanel`); element picker.
+4. GitHub App and PR sync: create and update the proposal's PR; commit patches authored by the member; the status comment; approval check runs; webhooks into proposal events; GitHub account linking.
+5. Proposal previews: EPC's Workers Builds branch previews, gated by sign-in through the broker; the Worker preview host gap resolved upstream.
+6. Approve → merge → production deploy → publish to the public repo; importing public PRs.
+7. `mis init` / `mis up` and the setup skills. Then stand up EPC: a private `embankmentjc/www-dev` (Ryan's proposed name; not created) with Workers Builds repointed to it, and `embankmentjc/www` receiving publish commits. Then HCCS.
+8. Session browsing and publishing; staged reviews; the usage view.
+9. Direct text edits.
+
+## Open questions
+
+1. **How the chat reaches the live site.** Marina's `AgentPanel` answers most of it: the widget calls the controller with credentialed CORS. Cookies only work for that when the controller is on the site's own registrable domain (`login.` or `mis.<org-domain>` for a site on `<org-domain>`). A site on another domain needs a token handoff or an editor page on the controller that frames the site.
+2. **Dev servers for Worker sites in the sandbox.** EPC's dev setup is Vite plus `wrangler dev`. Check that it runs in Sandbox without production bindings, and that it starts and hot-reloads fast enough. One container image per site or per org?
+3. **Session lifetime and cost.** How long a sandbox stays warm after the last message, and whether waking resumes from a snapshot or a fresh checkout plus the journal.
+4. **Clarifying questions when the editor has left**: in the chat only, or also by email?
+5. **Draft visibility**: who sees a session before it's published (the editor and publishers, or every editor of the site)?
+6. **Model routing**: make-it-so's own proxy in the controller, or a gateway (Cloudflare AI Gateway, OpenRouter, LiteLLM, Portkey) behind make-it-so's limits? Gateways would also bring other models and providers. The EPC session is researching gateways and serverless agent runtimes (Sandbox + Agents SDK, Managed Agents, E2B, Daytona, Modal, Vercel Sandbox); fold its findings in here.
+7. **Loom's license**, before copying any of its code (see Prior art: Loom).
+8. **The pseudonymous commit address**: which domain, and whether it should be stable across an org's sites.
