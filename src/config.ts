@@ -5,6 +5,7 @@
  */
 import { parse, printParseErrorCode } from 'jsonc-parser'
 import type { ParseError } from 'jsonc-parser'
+import { ACTIVE_EXT, floorViolation } from './changes'
 
 /** Files an agent's patch may touch: a path prefix plus the extensions allowed under it (EPC's `check-paths.mjs` shape). */
 export interface EditableRule {
@@ -160,9 +161,12 @@ function site(c: Checker, raw: unknown, path: string): SiteConfig | undefined {
       if (!isObj(r)) return c.fail(p, 'expected { prefix, ext }')
       c.keys(r, p, ['prefix', 'ext'])
       const prefix = c.str(r, 'prefix', p)
-      if (prefix && (!prefix.endsWith('/') || prefix.startsWith('/') || prefix.split('/').includes('..')))
-        c.fail(`${p}.prefix`, 'expected a relative directory ending in "/", without ".."')
+      if (prefix && (!prefix.endsWith('/') || floorViolation(prefix.slice(0, -1))))
+        c.fail(`${p}.prefix`, 'expected a relative directory ending in "/", with no hidden or ".." segments')
       const ext = c.strs(r, 'ext', p, EXT)
+      ext?.forEach((e, j) => {
+        if (ACTIVE_EXT.has(e)) c.fail(`${p}.ext[${j}]`, `${e} is never editable: SVG and HTML can run script on the site's origin`)
+      })
       if (prefix && ext) editable!.push({ prefix, ext })
     })
   }
