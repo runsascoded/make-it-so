@@ -1,6 +1,7 @@
 /** make-it-so's D1 tables (`migrations/`): proposals, sessions, the chat journal, proposal events, usage. */
 import { branchFor, newId } from '../ids'
 import type { Block, Lifecycle, Proposal, ProposalEvent, ProposalStatus, Session } from '../types'
+import type { Usage } from '../usage'
 
 const now = () => Math.floor(Date.now() / 1000)
 
@@ -253,6 +254,39 @@ export function store(db: D1Database, ids: () => string = newId) {
         .bind(proposalId)
         .all<{ kind: string; actor: string | null; session_id: string | null; created_at: number; detail: string | null }>()
       return results.map(r => ({ kind: r.kind, actor: r.actor, sessionId: r.session_id, createdAt: r.created_at, detail: r.detail }))
+    },
+
+    /** A member's estimated model spend on a site since `since`, in millionths of a dollar. */
+    async spentSince(member: string, site: string, since: number): Promise<number> {
+      const row = await db
+        .prepare('SELECT COALESCE(SUM(cost_microusd), 0) AS spent FROM usage WHERE member = ? AND site = ? AND created_at >= ?')
+        .bind(member, site, since)
+        .first<{ spent: number }>()
+      return row?.spent ?? 0
+    },
+
+    async recordUsage(r: { member: string; site: string; sessionId: string; turn: number | null; usage: Usage; costMicroUsd: number | null }) {
+      const u = r.usage
+      await db
+        .prepare(
+          `INSERT INTO usage (member, site, session_id, turn, created_at, model, input_tokens, output_tokens,
+             cache_read_tokens, cache_write_tokens, cost_microusd)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .bind(
+          r.member,
+          r.site,
+          r.sessionId,
+          r.turn,
+          now(),
+          u.model,
+          u.inputTokens,
+          u.outputTokens,
+          u.cacheReadTokens,
+          u.cacheWrite5mTokens + u.cacheWrite1hTokens,
+          r.costMicroUsd,
+        )
+        .run()
     },
   }
 }

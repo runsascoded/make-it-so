@@ -22,8 +22,10 @@ export interface SiteCommands {
 }
 
 export interface SiteLimits {
-  /** New proposals one member may start on this site per rolling day. */
+  /** New proposals per member per rolling 24 hours. */
   proposalsPerDay: number
+  /** Model spend per member per rolling 24 hours, in US dollars, at make-it-so's price table (`src/usage.ts`). */
+  usdPerDay: number
 }
 
 export type PreviewMethod = 'workers-builds' | 'pages'
@@ -63,7 +65,7 @@ export interface MisConfig {
   sites: Record<string, SiteConfig>
 }
 
-export const DEFAULT_LIMITS: SiteLimits = { proposalsPerDay: 10 }
+export const DEFAULT_LIMITS: SiteLimits = { proposalsPerDay: 10, usdPerDay: 10 }
 
 /** Site ids appear in scopes (`<site>:propose`), branch names and URLs. */
 export const SITE_ID = /^[a-z][a-z0-9-]{0,31}$/
@@ -192,10 +194,19 @@ function site(c: Checker, raw: unknown, path: string): SiteConfig | undefined {
   if (raw.limits !== undefined) {
     const l = c.obj(raw, 'limits', path)
     if (l) {
-      c.keys(l, `${path}.limits`, ['proposalsPerDay'])
+      c.keys(l, `${path}.limits`, ['proposalsPerDay', 'usdPerDay'])
       const n = l.proposalsPerDay
-      if (n !== undefined && (!Number.isInteger(n) || (n as number) < 1)) c.fail(`${path}.limits.proposalsPerDay`, 'expected a positive integer')
-      else limits = { ...DEFAULT_LIMITS, ...(n === undefined ? {} : { proposalsPerDay: n as number }) }
+      const usd = l.usdPerDay
+      const nOk = n === undefined || (Number.isInteger(n) && (n as number) >= 1)
+      const usdOk = usd === undefined || (typeof usd === 'number' && Number.isFinite(usd) && usd > 0)
+      if (!nOk) c.fail(`${path}.limits.proposalsPerDay`, 'expected a positive integer')
+      if (!usdOk) c.fail(`${path}.limits.usdPerDay`, 'expected a positive number of US dollars')
+      if (nOk && usdOk)
+        limits = {
+          ...DEFAULT_LIMITS,
+          ...(n === undefined ? {} : { proposalsPerDay: n as number }),
+          ...(usd === undefined ? {} : { usdPerDay: usd as number }),
+        }
     }
   }
 

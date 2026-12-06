@@ -70,8 +70,8 @@ CREATE TABLE proposal_events (
 
 CREATE INDEX proposal_events_proposal ON proposal_events (proposal_id, id);
 
--- Model usage per run, against member, site and session: make-it-so's own usage view and limits. AI Gateway
--- Policies cap dollars separately.
+-- Model usage per model call, against member, site and session: make-it-so's own usage view and per-member
+-- limits. AI Gateway Policies cap dollars separately.
 CREATE TABLE usage (
   id                 INTEGER PRIMARY KEY AUTOINCREMENT,
   member             TEXT NOT NULL,
@@ -84,7 +84,7 @@ CREATE TABLE usage (
   output_tokens      INTEGER NOT NULL DEFAULT 0,
   cache_read_tokens  INTEGER NOT NULL DEFAULT 0,
   cache_write_tokens INTEGER NOT NULL DEFAULT 0,
-  cost_microusd      INTEGER                -- as AI Gateway reports it; null if unknown
+  cost_microusd      INTEGER                -- make-it-so's estimate (`src/usage.ts`); null for an unpriced model
 );
 
 CREATE INDEX usage_member_created ON usage (member, created_at);

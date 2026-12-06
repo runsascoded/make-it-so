@@ -44,7 +44,7 @@ describe('parseConfig', () => {
           preview: 'workers-builds',
           prompt:
             "You edit Example Org's website for its board members. Change only page content, components, styles and images. Ask before restructuring a page. Hand anything else to a developer.",
-          limits: { proposalsPerDay: 10 },
+          limits: { proposalsPerDay: 10, usdPerDay: 10 },
         },
         events: {
           name: 'Example Org events calendar',
@@ -55,7 +55,7 @@ describe('parseConfig', () => {
           commands: { install: 'pnpm install', dev: 'pnpm dev' },
           preview: 'pages',
           prompt: "You edit Example Org's events calendar. Change only event pages under src/content/.",
-          limits: { proposalsPerDay: 10 },
+          limits: { proposalsPerDay: 10, usdPerDay: 10 },
         },
       },
     })
@@ -96,7 +96,7 @@ describe('parseConfig', () => {
             ],
             commands: { install: 'pnpm install' },
             preview: 'netlify',
-            limits: { proposalsPerDay: 0 },
+            limits: { proposalsPerDay: 0, usdPerDay: -1 },
           },
         },
       }),
@@ -114,6 +114,7 @@ describe('parseConfig', () => {
       'sites.www.commands.dev: expected a non-empty string',
       'sites.www.preview: expected one of workers-builds, pages',
       'sites.www.limits.proposalsPerDay: expected a positive integer',
+      'sites.www.limits.usdPerDay: expected a positive number of US dollars',
     ])
   })
 })
