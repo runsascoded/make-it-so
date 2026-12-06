@@ -1,0 +1,30 @@
+// The local-development deployment's Worker config (see `make-it-so.jsonc` beside it). Never deployed: the
+// database ids are placeholders, and `vite` / `wrangler --local` keep state in `.wrangler/state`.
+{
+  "$schema": "../node_modules/wrangler/config-schema.json",
+  "name": "make-it-so-dev",
+  "main": "../src/worker/index.ts",
+  "compatibility_date": "2026-11-01",
+  "workers_dev": false,
+  "assets": {
+    "binding": "ASSETS",
+    "not_found_handling": "single-page-application",
+    "run_worker_first": ["/api/*", "/auth/*", "/dev/*"],
+  },
+  "d1_databases": [
+    {
+      // @open-athena/auth: sessions, the allowlist, pending email codes, the access log
+      "binding": "AUTH_DB",
+      "database_name": "make-it-so-dev-auth",
+      "database_id": "00000000-0000-4000-8000-000000000001",
+      "migrations_dir": "../node_modules/@open-athena/auth/migrations",
+    },
+    {
+      "binding": "DB",
+      "database_name": "make-it-so-dev",
+      "database_id": "00000000-0000-4000-8000-000000000002",
+      "migrations_dir": "../migrations",
+    },
+  ],
+  "observability": { "enabled": true },
+}

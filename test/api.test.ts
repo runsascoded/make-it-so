@@ -1,0 +1,397 @@
+import { applyD1Migrations, createExecutionContext, waitOnExecutionContext } from 'cloudflare:test'
+import { env } from 'cloudflare:workers'
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import { validateConfig } from '../src/config'
+import type { MisConfig } from '../src/config'
+import { createApp } from '../src/worker/app'
+import type { Env } from '../src/worker/env'
+
+const ORIGIN = 'http://localhost'
+const ADMIN = 'admin@example.org'
+const ED = 'ed@example.org'
+const ED2 = 'ed2@example.org'
+const PUB = 'pub@example.org'
+
+const site = (name: string, proposalsPerDay = 10) => ({
+  name,
+  url: `https://${name}.example.org`,
+  repos: { private: `example-org/${name}` },
+  editable: [{ prefix: 'pages/', ext: ['.tsx'] }],
+  commands: { install: 'pnpm install', dev: 'pnpm dev' },
+  preview: 'pages',
+  prompt: 'Edit pages.',
+  limits: { proposalsPerDay },
+})
+
+const CONFIG = validateConfig({ org: 'Test Org', admins: [ADMIN], sites: { www: site('www', 2), events: site('events') } })
+
+interface Opts {
+  method?: string
+  body?: unknown
+  cookie?: string
+  contentType?: string
+  config?: MisConfig
+  env?: Partial<Env>
+}
+
+async function call(path: string, o: Opts = {}): Promise<Response> {
+  const headers = new Headers()
+  if (o.cookie) headers.set('cookie', o.cookie)
+  if (o.body !== undefined) headers.set('content-type', o.contentType ?? 'application/json')
+  const req = new Request(ORIGIN + path, {
+    method: o.method ?? 'GET',
+    headers,
+    body: o.body === undefined ? undefined : JSON.stringify(o.body),
+    redirect: 'manual',
+  })
+  const ctx = createExecutionContext()
+  const res = await createApp(o.config ?? CONFIG).fetch(req, { ...(env as unknown as Env), ...o.env }, ctx)
+  await waitOnExecutionContext(ctx)
+  return res
+}
+
+// Response bodies are compared whole with `toEqual`, so a loose type here costs nothing.
+const json = async (path: string, o: Opts = {}): Promise<{ status: number; body: any }> => {
+  const res = await call(path, o)
+  return { status: res.status, body: await res.json() }
+}
+
+const cookieOf = (res: Response) =>
+  res.headers
+    .getSetCookie()
+    .map(c => c.split(';')[0])
+    .join('; ')
+
+async function signIn(email: string): Promise<string> {
+  const res = await call(`/dev/signin?email=${encodeURIComponent(email)}`)
+  expect([res.status, res.headers.get('location')]).toEqual([302, '/'])
+  return cookieOf(res)
+}
+
+async function allow(email: string, scopes: string[]) {
+  const admin = await signIn(ADMIN)
+  const res = await json(`/api/members/${encodeURIComponent(email)}`, { method: 'PUT', body: { scopes }, cookie: admin })
+  expect(res.status).toBe(200)
+}
+
+beforeAll(async () => {
+  await applyD1Migrations(env.AUTH_DB, env.AUTH_MIGRATIONS)
+  await applyD1Migrations(env.DB, env.MIGRATIONS)
+})
+
+beforeEach(async () => {
+  await env.DB.batch(['usage', 'proposal_events', 'journal', 'sessions', 'proposals'].map(t => env.DB.prepare(`DELETE FROM ${t}`)))
+  await env.AUTH_DB.batch(['allowed_emails', 'pending_auth'].map(t => env.AUTH_DB.prepare(`DELETE FROM ${t}`)))
+})
+
+afterEach(() => {
+  vi.restoreAllMocks()
+})
+
+describe('sign-in', () => {
+  it('describes the sign-in options before sign-in', async () => {
+    expect(await json('/api/meta')).toEqual({
+      status: 200,
+      body: { org: 'Test Org', signIn: { emailCodes: true, loginHost: null, dev: true } },
+    })
+  })
+
+  it('refuses the API without a session', async () => {
+    expect(await json('/api/sites')).toEqual({ status: 401, body: { error: 'sign in first' } })
+  })
+
+  it("refuses addresses that aren't on the allowlist", async () => {
+    const res = await call(`/dev/signin?email=${encodeURIComponent(ED)}`)
+    expect([res.status, await res.text()]).toEqual([403, 'not on the allowlist\n'])
+  })
+
+  it('signs a member in with an emailed code', async () => {
+    await allow(ED, ['www:propose'])
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {})
+    const start = await json('/api/auth/email/start', { method: 'POST', body: { email: ED } })
+    expect(start).toEqual({ status: 200, body: { status: 'sent', id: expect.any(String) } })
+    const mails = log.mock.calls.map(c => String(c[0])).filter(m => m.startsWith('[make-it-so dev mail]'))
+    expect(mails.map(m => m.split('\n')[0])).toEqual([`[make-it-so dev mail] to ${ED}: Your sign-in code for Test Org`])
+    const code = mails[0].match(/^\s{4}(\d{6})$/m)?.[1]
+    expect(code).toMatch(/^\d{6}$/)
+
+    const verified = await call('/api/auth/email/code', { method: 'POST', body: { id: start.body.id, code } })
+    expect([verified.status, await verified.json()]).toEqual([200, { ok: true }])
+    expect(await json('/api/sites', { cookie: cookieOf(verified) })).toEqual({
+      status: 200,
+      body: [{ id: 'www', name: 'www', url: 'https://www.example.org', role: 'propose' }],
+    })
+  })
+
+  it("sends no code to an address that isn't allowed, with the same reply", async () => {
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {})
+    expect(await json('/api/auth/email/start', { method: 'POST', body: { email: ED } })).toEqual({
+      status: 200,
+      body: { status: 'sent', id: expect.any(String) },
+    })
+    expect(log.mock.calls.filter(c => String(c[0]).startsWith('[make-it-so dev mail]'))).toEqual([])
+  })
+
+  it('turns email codes and dev sign-in off outside local development', async () => {
+    const prod = { DEV_MAIL: undefined, DEV_SIGNIN: undefined }
+    expect(await json('/api/meta', { env: prod })).toEqual({
+      status: 200,
+      body: { org: 'Test Org', signIn: { emailCodes: false, loginHost: null, dev: false } },
+    })
+    expect(await json('/api/auth/email/start', { method: 'POST', body: { email: ED }, env: prod })).toEqual({
+      status: 503,
+      body: { error: 'email sign-in is not configured' },
+    })
+    expect((await call(`/dev/signin?email=${ADMIN}`, { env: prod })).status).toBe(404)
+  })
+
+  it('uses the login host instead, when configured', async () => {
+    const config = validateConfig({
+      org: 'OA',
+      admins: [ADMIN],
+      loginHost: { issuer: 'https://login.example.org', clientId: 'mis', name: 'Example' },
+      sites: { www: site('www') },
+    })
+    expect(await json('/api/meta', { config })).toEqual({
+      status: 200,
+      body: { org: 'OA', signIn: { emailCodes: false, loginHost: { name: 'Example' }, dev: true } },
+    })
+    expect(await json('/auth/login', { config })).toEqual({ status: 503, body: { error: 'login host is not configured' } })
+    const start = await call('/auth/login?next=/s/www', { config, env: { LOGIN_CLIENT_SECRET: 'secret' } })
+    const location = new URL(start.headers.get('location')!)
+    expect([start.status, location.origin + location.pathname, location.searchParams.get('client_id'), location.searchParams.get('redirect_uri')]).toEqual([
+      302,
+      'https://login.example.org/oidc/authorize',
+      'mis',
+      'http://localhost/auth/login/callback',
+    ])
+  })
+
+  it("doesn't serve share links or request-access", async () => {
+    const admin = await signIn(ADMIN)
+    for (const path of ['/api/auth/grants', '/api/auth/request', '/api/auth/decide/x'])
+      expect(await json(path, { cookie: admin })).toEqual({ status: 404, body: { error: 'not found' } })
+  })
+
+  it('serves nothing without a session secret', async () => {
+    const res = await call('/api/meta', { env: { SESSION_SECRET: '' } })
+    expect([res.status, await res.text()]).toEqual([503, 'SESSION_SECRET is not set\n'])
+  })
+})
+
+describe('members', () => {
+  it('lets admins manage the allowlist, with per-site scopes', async () => {
+    const admin = await signIn(ADMIN)
+    const put = await json(`/api/members/${encodeURIComponent('Ed@Example.org')}`, {
+      method: 'PUT',
+      body: { scopes: ['www:propose', 'events:approve', 'www:propose'], note: ' board ' },
+      cookie: admin,
+    })
+    expect(put).toEqual({
+      status: 200,
+      body: { email: ED, scopes: ['events:approve', 'www:propose'], note: 'board', addedBy: ADMIN, updatedAt: expect.any(Number) },
+    })
+    expect(await json('/api/members', { cookie: admin })).toEqual({
+      status: 200,
+      body: {
+        admins: [ADMIN],
+        sites: [
+          { id: 'www', name: 'www' },
+          { id: 'events', name: 'events' },
+        ],
+        members: [{ email: ED, scopes: ['events:approve', 'www:propose'], note: 'board', addedBy: ADMIN, updatedAt: put.body.updatedAt }],
+      },
+    })
+    expect(await json(`/api/members/${ED}`, { method: 'DELETE', cookie: admin })).toEqual({ status: 200, body: { removed: true } })
+    expect((await json('/api/members', { cookie: admin })).body.members).toEqual([])
+  })
+
+  it('rejects scopes for unknown sites or roles', async () => {
+    const admin = await signIn(ADMIN)
+    expect(await json(`/api/members/${ED}`, { method: 'PUT', body: { scopes: ['blog:propose', '*', 'www:propose'] }, cookie: admin })).toEqual({
+      status: 400,
+      body: { error: 'unknown scopes: *, blog:propose' },
+    })
+    expect(await json(`/api/members/${ED}`, { method: 'PUT', body: { scopes: [] }, cookie: admin })).toEqual({
+      status: 400,
+      body: { error: 'scopes must be a non-empty array of strings; remove the member instead' },
+    })
+  })
+
+  it('is for admins only, which an allowlisted admin is too', async () => {
+    await allow(ED, ['www:approve'])
+    await allow(ED2, ['admin'])
+    expect(await json('/api/members', { cookie: await signIn(ED) })).toEqual({ status: 403, body: { error: 'admins only' } })
+    expect((await json('/api/members', { cookie: await signIn(ED2) })).status).toBe(200)
+  })
+
+  it('takes effect on existing sessions at once', async () => {
+    await allow(ED, ['www:propose'])
+    const ed = await signIn(ED)
+    expect((await json('/api/sites', { cookie: ed })).body).toEqual([{ id: 'www', name: 'www', url: 'https://www.example.org', role: 'propose' }])
+    await allow(ED, ['events:propose'])
+    expect((await json('/api/sites', { cookie: ed })).body).toEqual([{ id: 'events', name: 'events', url: 'https://events.example.org', role: 'propose' }])
+    await json(`/api/members/${ED}`, { method: 'DELETE', cookie: await signIn(ADMIN) })
+    expect(await json('/api/sites', { cookie: ed })).toEqual({ status: 401, body: { error: 'sign in first' } })
+  })
+
+  it('requires a JSON body for mutations', async () => {
+    const admin = await signIn(ADMIN)
+    expect(await json(`/api/members/${ED}`, { method: 'PUT', body: { scopes: ['www:propose'] }, contentType: 'text/plain', cookie: admin })).toEqual({
+      status: 415,
+      body: { error: 'expected application/json' },
+    })
+  })
+})
+
+describe('sites and sessions', () => {
+  it('lists only the sites a member has a role on, and hides the rest', async () => {
+    await allow(ED, ['www:propose'])
+    const ed = await signIn(ED)
+    expect(await json('/api/sites/events', { cookie: ed })).toEqual({ status: 404, body: { error: 'not found' } })
+    expect(await json('/api/sites/nope', { cookie: ed })).toEqual({ status: 404, body: { error: 'not found' } })
+    expect((await json('/api/sites', { cookie: await signIn(ADMIN) })).body).toEqual([
+      { id: 'www', name: 'www', url: 'https://www.example.org', role: 'approve' },
+      { id: 'events', name: 'events', url: 'https://events.example.org', role: 'approve' },
+    ])
+  })
+
+  it('starts a session and its proposal, with the first message in the journal', async () => {
+    await allow(ED, ['www:propose'])
+    const ed = await signIn(ED)
+    const created = await json('/api/sites/www/sessions', { method: 'POST', body: { title: ' Events ', prompt: 'Add the March cleanup' }, cookie: ed })
+    expect(created.status).toBe(201)
+    const { session, proposal } = created.body
+    const t = session.createdAt
+    expect(created.body).toEqual({
+      session: {
+        id: session.id,
+        site: 'www',
+        proposalId: proposal.id,
+        createdBy: ED,
+        createdAt: t,
+        updatedAt: t,
+        title: 'Events',
+        lifecycle: 'created',
+        attention: 'ok',
+        attentionMessage: null,
+        visibility: 'draft',
+        baseSha: null,
+      },
+      proposal: {
+        id: proposal.id,
+        site: 'www',
+        createdBy: ED,
+        createdAt: t,
+        updatedAt: t,
+        title: 'Events',
+        status: 'draft',
+        branch: `mis/${proposal.id}`,
+        prNumber: null,
+        headSha: null,
+        previewUrl: null,
+        summary: null,
+      },
+    })
+    expect([session.id, proposal.id].every(id => /^[a-z0-9]{10}$/.test(id))).toBe(true)
+
+    expect(await json(`/api/sites/www/sessions/${session.id}`, { cookie: ed })).toEqual({
+      status: 200,
+      body: {
+        site: { id: 'www', name: 'www', url: 'https://www.example.org', role: 'propose' },
+        session,
+        proposal,
+        journal: [{ sessionId: session.id, turn: 1, seq: 0, kind: 'user', author: ED, body: { text: 'Add the March cleanup' }, createdAt: t }],
+        events: [
+          { kind: 'created', actor: ED, sessionId: null, createdAt: t, detail: null },
+          { kind: 'session', actor: ED, sessionId: session.id, createdAt: t, detail: null },
+        ],
+      },
+    })
+    expect(await json('/api/sites/www', { cookie: ed })).toEqual({
+      status: 200,
+      body: { site: { id: 'www', name: 'www', url: 'https://www.example.org', role: 'propose' }, sessions: [session], proposals: [proposal] },
+    })
+  })
+
+  it('continues a proposal in a second session', async () => {
+    await allow(ED, ['www:propose'])
+    const ed = await signIn(ED)
+    const first = (await json('/api/sites/www/sessions', { method: 'POST', body: { prompt: 'one' }, cookie: ed })).body
+    const second = await json('/api/sites/www/sessions', { method: 'POST', body: { prompt: 'two', proposalId: first.proposal.id }, cookie: ed })
+    expect([second.status, second.body.proposal.id, second.body.session.proposalId]).toEqual([201, first.proposal.id, first.proposal.id])
+    const events = (await json(`/api/sites/www/sessions/${second.body.session.id}`, { cookie: ed })).body.events
+    expect(events.map((e: { kind: string; sessionId: string | null }) => [e.kind, e.sessionId])).toEqual([
+      ['created', null],
+      ['session', first.session.id],
+      ['session', second.body.session.id],
+    ])
+    expect(await json('/api/sites/events/sessions', { method: 'POST', body: { proposalId: first.proposal.id }, cookie: await signIn(ADMIN) })).toEqual({
+      status: 404,
+      body: { error: 'no such proposal' },
+    })
+  })
+
+  it('shows a draft session to its creator and the publishers only', async () => {
+    await allow(ED, ['www:propose'])
+    await allow(ED2, ['www:propose'])
+    await allow(PUB, ['www:approve'])
+    const ed = await signIn(ED)
+    const { session } = (await json('/api/sites/www/sessions', { method: 'POST', body: { prompt: 'x' }, cookie: ed })).body
+    const ids = async (cookie: string) => (await json('/api/sites/www', { cookie })).body.sessions.map((s: { id: string }) => s.id)
+    const ed2 = await signIn(ED2)
+    const pub = await signIn(PUB)
+    expect([await ids(ed), await ids(ed2), await ids(pub)]).toEqual([[session.id], [], [session.id]])
+    expect((await json(`/api/sites/www/sessions/${session.id}`, { cookie: ed2 })).status).toBe(404)
+    expect((await json(`/api/sites/www/sessions/${session.id}`, { cookie: pub })).status).toBe(200)
+    // A session isn't reachable through another site's path
+    expect((await json(`/api/sites/events/sessions/${session.id}`, { cookie: await signIn(ADMIN) })).status).toBe(404)
+  })
+
+  it('keeps a draft proposal as private as its sessions, until it has a PR', async () => {
+    await allow(ED, ['www:propose'])
+    await allow(ED2, ['www:propose'])
+    const ed = await signIn(ED)
+    const ed2 = await signIn(ED2)
+    const { session, proposal } = (await json('/api/sites/www/sessions', { method: 'POST', body: { title: 'Secret plan', prompt: 'x' }, cookie: ed })).body
+    const proposals = async (cookie: string) => (await json('/api/sites/www', { cookie })).body.proposals.map((p: { id: string }) => p.id)
+    const sessions = async (cookie: string) => (await json('/api/sites/www', { cookie })).body.sessions.map((s: { id: string }) => s.id)
+    const cont = () => json('/api/sites/www/sessions', { method: 'POST', body: { proposalId: proposal.id }, cookie: ed2 })
+
+    expect([await proposals(ed), await proposals(ed2), await proposals(await signIn(ADMIN))]).toEqual([[proposal.id], [], [proposal.id]])
+    expect(await cont()).toEqual({ status: 404, body: { error: 'no such proposal' } })
+
+    // A published session shows its proposal too
+    await env.DB.prepare("UPDATE sessions SET visibility = 'org' WHERE id = ?").bind(session.id).run()
+    expect([await sessions(ed2), await proposals(ed2)]).toEqual([[session.id], [proposal.id]])
+
+    // So does a PR, even while every session stays a draft
+    await env.DB.prepare("UPDATE sessions SET visibility = 'draft' WHERE id = ?").bind(session.id).run()
+    expect(await proposals(ed2)).toEqual([])
+    await env.DB.prepare("UPDATE proposals SET status = 'open', pr_number = 7 WHERE id = ?").bind(proposal.id).run()
+    expect([await sessions(ed2), await proposals(ed2)]).toEqual([[], [proposal.id]])
+    expect((await cont()).status).toBe(201)
+  })
+
+  it("caps new proposals per member per day, but not a proposal's further sessions", async () => {
+    await allow(ED, ['www:propose'])
+    const ed = await signIn(ED)
+    const start = (body: object) => json('/api/sites/www/sessions', { method: 'POST', body, cookie: ed })
+    const first = await start({ prompt: '1' })
+    expect((await start({ prompt: '2' })).status).toBe(201)
+    expect(await start({ prompt: '3' })).toEqual({ status: 429, body: { error: 'at most 2 new proposals per day on this site' } })
+    expect((await start({ prompt: '4', proposalId: first.body.proposal.id })).status).toBe(201)
+  })
+
+  it('validates session fields', async () => {
+    const admin = await signIn(ADMIN)
+    expect(await json('/api/sites/www/sessions', { method: 'POST', body: { title: 'x'.repeat(201) }, cookie: admin })).toEqual({
+      status: 400,
+      body: { error: 'title is longer than 200 characters' },
+    })
+    expect(await json('/api/sites/www/sessions', { method: 'POST', body: { prompt: 7 }, cookie: admin })).toEqual({
+      status: 400,
+      body: { error: 'prompt must be a string' },
+    })
+  })
+})

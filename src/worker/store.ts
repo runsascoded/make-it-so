@@ -1,0 +1,260 @@
+/** make-it-so's D1 tables (`migrations/`): proposals, sessions, the chat journal, proposal events, usage. */
+import { branchFor, newId } from '../ids'
+import type { Block, Lifecycle, Proposal, ProposalEvent, ProposalStatus, Session } from '../types'
+
+const now = () => Math.floor(Date.now() / 1000)
+
+interface ProposalRow {
+  id: string
+  site: string
+  created_by: string
+  created_at: number
+  updated_at: number
+  title: string | null
+  status: ProposalStatus
+  branch: string
+  pr_number: number | null
+  head_sha: string | null
+  preview_url: string | null
+  summary: string | null
+}
+
+interface SessionRow {
+  id: string
+  site: string
+  proposal_id: string
+  created_by: string
+  created_at: number
+  updated_at: number
+  title: string | null
+  lifecycle: Lifecycle
+  attention: Session['attention']
+  attention_message: string | null
+  visibility: Session['visibility']
+  base_sha: string | null
+}
+
+interface BlockRow {
+  session_id: string
+  turn: number
+  seq: number
+  kind: Block['kind']
+  author: string | null
+  body: string
+  created_at: number
+}
+
+const proposal = (r: ProposalRow): Proposal => ({
+  id: r.id,
+  site: r.site,
+  createdBy: r.created_by,
+  createdAt: r.created_at,
+  updatedAt: r.updated_at,
+  title: r.title,
+  status: r.status,
+  branch: r.branch,
+  prNumber: r.pr_number,
+  headSha: r.head_sha,
+  previewUrl: r.preview_url,
+  summary: r.summary,
+})
+
+const session = (r: SessionRow): Session => ({
+  id: r.id,
+  site: r.site,
+  proposalId: r.proposal_id,
+  createdBy: r.created_by,
+  createdAt: r.created_at,
+  updatedAt: r.updated_at,
+  title: r.title,
+  lifecycle: r.lifecycle,
+  attention: r.attention,
+  attentionMessage: r.attention_message,
+  visibility: r.visibility,
+  baseSha: r.base_sha,
+})
+
+const block = (r: BlockRow): Block => ({
+  sessionId: r.session_id,
+  turn: r.turn,
+  seq: r.seq,
+  kind: r.kind,
+  author: r.author,
+  body: JSON.parse(r.body),
+  createdAt: r.created_at,
+})
+
+/** A member looking at a site, and whether they publish it (which shows them everything on it). */
+export interface Viewer {
+  email: string
+  publisher: boolean
+}
+
+const ALL = { sql: '', args: [] as string[] }
+
+/** A session: its creator and the site's publishers while it's a draft; everyone with a role on the site once published. */
+const sessionVisible = (v: Viewer) =>
+  v.publisher ? ALL : { sql: " AND (s.created_by = ? OR s.visibility = 'org')", args: [v.email] }
+
+/**
+ * A proposal without a PR yet (`draft`) is as private as its sessions, since its title can carry request text: its
+ * creator, publishers, and anyone who can see one of its sessions. Once it has a PR, everyone with a role on the site.
+ */
+const proposalVisible = (v: Viewer) =>
+  v.publisher
+    ? ALL
+    : {
+        sql: " AND (p.status != 'draft' OR p.created_by = ? OR EXISTS (SELECT 1 FROM sessions s WHERE s.proposal_id = p.id AND (s.created_by = ? OR s.visibility = 'org')))",
+        args: [v.email, v.email],
+      }
+
+export interface NewSession {
+  site: string
+  viewer: Viewer
+  title: string | null
+  /** The first user message, if the session starts with one. */
+  prompt: string | null
+  /** Continue an existing proposal; otherwise start one. */
+  proposalId?: string
+}
+
+export function store(db: D1Database, ids: () => string = newId) {
+  return {
+    async countProposalsSince(site: string, member: string, since: number): Promise<number> {
+      const r = await db
+        .prepare('SELECT COUNT(*) AS n FROM proposals WHERE site = ? AND created_by = ? AND created_at >= ?')
+        .bind(site, member, since)
+        .first<{ n: number }>()
+      return r?.n ?? 0
+    },
+
+    /** Null both when there's no such proposal and when the viewer may not see it, so ids can't be probed. */
+    async getProposal(id: string, site: string, viewer: Viewer): Promise<Proposal | null> {
+      const vis = proposalVisible(viewer)
+      const r = await db
+        .prepare(`SELECT p.* FROM proposals p WHERE p.id = ? AND p.site = ?${vis.sql}`)
+        .bind(id, site, ...vis.args)
+        .first<ProposalRow>()
+      return r ? proposal(r) : null
+    },
+
+    async listProposals(site: string, viewer: Viewer, limit = 50): Promise<Proposal[]> {
+      const vis = proposalVisible(viewer)
+      const { results } = await db
+        .prepare(`SELECT p.* FROM proposals p WHERE p.site = ?${vis.sql} ORDER BY p.updated_at DESC, p.id LIMIT ?`)
+        .bind(site, ...vis.args, limit)
+        .all<ProposalRow>()
+      return results.map(proposal)
+    },
+
+    /** Start a session, and its proposal unless it continues one. One batch, so neither exists without the other. */
+    async createSession(n: NewSession): Promise<{ session: Session; proposal: Proposal }> {
+      const t = now()
+      const sessionId = ids()
+      const stmts: D1PreparedStatement[] = []
+      let p: Proposal
+      const member = n.viewer.email
+      if (n.proposalId) {
+        const existing = await this.getProposal(n.proposalId, n.site, n.viewer)
+        if (!existing) throw new Error(`no proposal ${n.proposalId} on ${n.site} for ${member}`)
+        p = { ...existing, updatedAt: t }
+        stmts.push(db.prepare('UPDATE proposals SET updated_at = ? WHERE id = ?').bind(t, p.id))
+      } else {
+        const id = ids()
+        p = {
+          id,
+          site: n.site,
+          createdBy: member,
+          createdAt: t,
+          updatedAt: t,
+          title: n.title,
+          status: 'draft',
+          branch: branchFor(id),
+          prNumber: null,
+          headSha: null,
+          previewUrl: null,
+          summary: null,
+        }
+        stmts.push(
+          db
+            .prepare(
+              'INSERT INTO proposals (id, site, created_by, created_at, updated_at, title, status, branch) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+            )
+            .bind(p.id, p.site, p.createdBy, t, t, p.title, p.status, p.branch),
+          db
+            .prepare("INSERT INTO proposal_events (proposal_id, created_at, actor, kind) VALUES (?, ?, ?, 'created')")
+            .bind(p.id, t, member),
+        )
+      }
+      const s: Session = {
+        id: sessionId,
+        site: n.site,
+        proposalId: p.id,
+        createdBy: member,
+        createdAt: t,
+        updatedAt: t,
+        title: n.title,
+        lifecycle: 'created',
+        attention: 'ok',
+        attentionMessage: null,
+        visibility: 'draft',
+        baseSha: null,
+      }
+      stmts.push(
+        db
+          .prepare(
+            "INSERT INTO sessions (id, site, proposal_id, created_by, created_at, updated_at, title, lifecycle) VALUES (?, ?, ?, ?, ?, ?, ?, 'created')",
+          )
+          .bind(s.id, s.site, s.proposalId, s.createdBy, t, t, s.title),
+        db
+          .prepare("INSERT INTO proposal_events (proposal_id, session_id, created_at, actor, kind) VALUES (?, ?, ?, ?, 'session')")
+          .bind(p.id, s.id, t, member),
+      )
+      if (n.prompt)
+        stmts.push(
+          db
+            .prepare("INSERT INTO journal (session_id, turn, seq, kind, author, body, created_at) VALUES (?, 1, 0, 'user', ?, ?, ?)")
+            .bind(s.id, member, JSON.stringify({ text: n.prompt }), t),
+        )
+      await db.batch(stmts)
+      return { session: s, proposal: p }
+    },
+
+    async listSessions(site: string, viewer: Viewer, limit = 50): Promise<Session[]> {
+      const vis = sessionVisible(viewer)
+      const { results } = await db
+        .prepare(`SELECT s.* FROM sessions s WHERE s.site = ?${vis.sql} ORDER BY s.updated_at DESC, s.id LIMIT ?`)
+        .bind(site, ...vis.args, limit)
+        .all<SessionRow>()
+      return results.map(session)
+    },
+
+    /** Null both when there's no such session and when the viewer may not see it, so ids can't be probed. */
+    async getSession(id: string, site: string, viewer: Viewer): Promise<Session | null> {
+      const vis = sessionVisible(viewer)
+      const r = await db
+        .prepare(`SELECT s.* FROM sessions s WHERE s.id = ? AND s.site = ?${vis.sql}`)
+        .bind(id, site, ...vis.args)
+        .first<SessionRow>()
+      return r ? session(r) : null
+    },
+
+    async journal(sessionId: string): Promise<Block[]> {
+      const { results } = await db
+        .prepare('SELECT * FROM journal WHERE session_id = ? ORDER BY turn, seq')
+        .bind(sessionId)
+        .all<BlockRow>()
+      return results.map(block)
+    },
+
+    async events(proposalId: string): Promise<ProposalEvent[]> {
+      const { results } = await db
+        .prepare('SELECT kind, actor, session_id, created_at, detail FROM proposal_events WHERE proposal_id = ? ORDER BY id')
+        .bind(proposalId)
+        .all<{ kind: string; actor: string | null; session_id: string | null; created_at: number; detail: string | null }>()
+      return results.map(r => ({ kind: r.kind, actor: r.actor, sessionId: r.session_id, createdAt: r.created_at, detail: r.detail }))
+    },
+  }
+}
+
+export type Store = ReturnType<typeof store>

@@ -1,0 +1,247 @@
+/**
+ * A deployment's `make-it-so.jsonc`: the org, its admins, how members sign in, and its sites.
+ *
+ * Parsed and validated at build time (`src/vite.ts`), so a bad config fails the build rather than a request.
+ */
+import { parse, printParseErrorCode } from 'jsonc-parser'
+import type { ParseError } from 'jsonc-parser'
+
+/** Files an agent's patch may touch: a path prefix plus the extensions allowed under it (EPC's `check-paths.mjs` shape). */
+export interface EditableRule {
+  prefix: string
+  /** Lowercase, with the dot: `[".tsx", ".css"]`. */
+  ext: string[]
+}
+
+export interface SiteCommands {
+  install: string
+  dev: string
+  build?: string
+  test?: string
+}
+
+export interface SiteLimits {
+  /** New proposals one member may start on this site per rolling day. */
+  proposalsPerDay: number
+}
+
+export type PreviewMethod = 'workers-builds' | 'pages'
+
+export interface SiteConfig {
+  name: string
+  url: string
+  repos: {
+    /** `owner/name`: where work happens. */
+    private: string
+    /** `owner/name`: mirrors `main` after each successful deploy. Absent for a site with no public repo. */
+    public?: string
+  }
+  base: string
+  editable: EditableRule[]
+  commands: SiteCommands
+  preview: PreviewMethod
+  /** The site's system prompt: guidance only; the hard limits are enforced outside the model. */
+  prompt: string
+  limits: SiteLimits
+}
+
+/** Sign-in through the org's existing login host (OA: `login.oa.dev`), as an OIDC client of it. */
+export interface LoginHost {
+  issuer: string
+  clientId: string
+  /** "Sign in with <name>". */
+  name: string
+}
+
+export interface MisConfig {
+  org: string
+  /** Get every scope, ahead of the allowlist. Bootstraps the first publishers and editors. */
+  admins: string[]
+  /** Absent: the controller signs members in itself, with emailed codes. */
+  loginHost: LoginHost | null
+  sites: Record<string, SiteConfig>
+}
+
+export const DEFAULT_LIMITS: SiteLimits = { proposalsPerDay: 10 }
+
+/** Site ids appear in scopes (`<site>:propose`), branch names and URLs. */
+export const SITE_ID = /^[a-z][a-z0-9-]{0,31}$/
+const REPO = /^[A-Za-z0-9-]+\/[A-Za-z0-9._-]+$/
+const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
+const EXT = /^\.[a-z0-9]+$/
+const PREVIEW_METHODS: readonly PreviewMethod[] = ['workers-builds', 'pages']
+
+export class ConfigError extends Error {
+  constructor(readonly problems: string[]) {
+    super(`invalid make-it-so config:\n${problems.map(p => `  - ${p}`).join('\n')}`)
+  }
+}
+
+type Obj = Record<string, unknown>
+
+const isObj = (v: unknown): v is Obj => typeof v === 'object' && v !== null && !Array.isArray(v)
+
+/** Collects every problem rather than stopping at the first, so one build shows them all. */
+class Checker {
+  problems: string[] = []
+
+  fail(path: string, msg: string): undefined {
+    this.problems.push(`${path}: ${msg}`)
+    return undefined
+  }
+
+  keys(o: Obj, path: string, allowed: readonly string[]) {
+    for (const k of Object.keys(o))
+      if (!allowed.includes(k)) this.fail(`${path}.${k}`, 'unknown key')
+  }
+
+  str(o: Obj, key: string, path: string, re?: RegExp): string | undefined {
+    const v = o[key]
+    if (typeof v !== 'string' || !v.trim()) return this.fail(`${path}.${key}`, 'expected a non-empty string')
+    if (re && !re.test(v)) return this.fail(`${path}.${key}`, `doesn't match ${re}`)
+    return v
+  }
+
+  optStr(o: Obj, key: string, path: string, re?: RegExp): string | undefined {
+    return o[key] === undefined ? undefined : this.str(o, key, path, re)
+  }
+
+  strs(o: Obj, key: string, path: string, re?: RegExp): string[] | undefined {
+    const v = o[key]
+    if (!Array.isArray(v)) return this.fail(`${path}.${key}`, 'expected an array of strings')
+    const bad = v.findIndex(s => typeof s !== 'string' || !s.trim() || (re && !re.test(s)))
+    if (bad >= 0) return this.fail(`${path}.${key}[${bad}]`, re ? `expected a string matching ${re}` : 'expected a non-empty string')
+    return v as string[]
+  }
+
+  obj(o: Obj, key: string, path: string): Obj | undefined {
+    const v = o[key]
+    return isObj(v) ? v : this.fail(`${path}.${key}`, 'expected an object')
+  }
+
+  url(o: Obj, key: string, path: string): string | undefined {
+    const v = this.str(o, key, path)
+    if (v === undefined) return undefined
+    let u: URL
+    try {
+      u = new URL(v)
+    } catch {
+      return this.fail(`${path}.${key}`, 'expected an absolute URL')
+    }
+    return u.protocol === 'https:' || u.hostname === 'localhost' ? v : this.fail(`${path}.${key}`, 'expected an https URL')
+  }
+}
+
+function site(c: Checker, raw: unknown, path: string): SiteConfig | undefined {
+  if (!isObj(raw)) return c.fail(path, 'expected an object')
+  c.keys(raw, path, ['name', 'url', 'repos', 'base', 'editable', 'commands', 'preview', 'prompt', 'limits'])
+  const name = c.str(raw, 'name', path)
+  const url = c.url(raw, 'url', path)
+
+  const reposRaw = c.obj(raw, 'repos', path)
+  let repos: SiteConfig['repos'] | undefined
+  if (reposRaw) {
+    c.keys(reposRaw, `${path}.repos`, ['private', 'public'])
+    const priv = c.str(reposRaw, 'private', `${path}.repos`, REPO)
+    const pub = c.optStr(reposRaw, 'public', `${path}.repos`, REPO)
+    if (priv && pub === priv) c.fail(`${path}.repos.public`, 'must differ from repos.private')
+    if (priv) repos = pub ? { private: priv, public: pub } : { private: priv }
+  }
+
+  const base = raw.base === undefined ? 'main' : c.str(raw, 'base', path)
+
+  let editable: EditableRule[] | undefined
+  if (!Array.isArray(raw.editable) || !raw.editable.length) {
+    c.fail(`${path}.editable`, 'expected a non-empty array of { prefix, ext } rules')
+  } else {
+    editable = []
+    raw.editable.forEach((r, i) => {
+      const p = `${path}.editable[${i}]`
+      if (!isObj(r)) return c.fail(p, 'expected { prefix, ext }')
+      c.keys(r, p, ['prefix', 'ext'])
+      const prefix = c.str(r, 'prefix', p)
+      if (prefix && (!prefix.endsWith('/') || prefix.startsWith('/') || prefix.split('/').includes('..')))
+        c.fail(`${p}.prefix`, 'expected a relative directory ending in "/", without ".."')
+      const ext = c.strs(r, 'ext', p, EXT)
+      if (prefix && ext) editable!.push({ prefix, ext })
+    })
+  }
+
+  const cmdRaw = c.obj(raw, 'commands', path)
+  let commands: SiteCommands | undefined
+  if (cmdRaw) {
+    const p = `${path}.commands`
+    c.keys(cmdRaw, p, ['install', 'dev', 'build', 'test'])
+    const install = c.str(cmdRaw, 'install', p)
+    const dev = c.str(cmdRaw, 'dev', p)
+    const build = c.optStr(cmdRaw, 'build', p)
+    const test = c.optStr(cmdRaw, 'test', p)
+    if (install && dev) commands = { install, dev, ...(build ? { build } : {}), ...(test ? { test } : {}) }
+  }
+
+  const preview = raw.preview
+  if (!PREVIEW_METHODS.includes(preview as PreviewMethod)) c.fail(`${path}.preview`, `expected one of ${PREVIEW_METHODS.join(', ')}`)
+
+  const prompt = c.str(raw, 'prompt', path)
+
+  let limits: SiteLimits = DEFAULT_LIMITS
+  if (raw.limits !== undefined) {
+    const l = c.obj(raw, 'limits', path)
+    if (l) {
+      c.keys(l, `${path}.limits`, ['proposalsPerDay'])
+      const n = l.proposalsPerDay
+      if (n !== undefined && (!Number.isInteger(n) || (n as number) < 1)) c.fail(`${path}.limits.proposalsPerDay`, 'expected a positive integer')
+      else limits = { ...DEFAULT_LIMITS, ...(n === undefined ? {} : { proposalsPerDay: n as number }) }
+    }
+  }
+
+  if (!name || !url || !repos || !base || !editable || !commands || !prompt) return undefined
+  return { name, url, repos, base, editable, commands, preview: preview as PreviewMethod, prompt, limits }
+}
+
+/** Validate an already-parsed config object. Throws `ConfigError` listing every problem. */
+export function validateConfig(raw: unknown): MisConfig {
+  const c = new Checker()
+  if (!isObj(raw)) throw new ConfigError(['(root): expected an object'])
+  c.keys(raw, '(root)', ['$schema', 'org', 'admins', 'loginHost', 'sites'])
+  const org = c.str(raw, 'org', '(root)')
+  const admins = c.strs(raw, 'admins', '(root)', EMAIL)?.map(a => a.toLowerCase())
+
+  let loginHost: LoginHost | null = null
+  if (raw.loginHost !== undefined && raw.loginHost !== null) {
+    const lh = c.obj(raw, 'loginHost', '(root)')
+    if (lh) {
+      c.keys(lh, 'loginHost', ['issuer', 'clientId', 'name'])
+      const issuer = c.url(lh, 'issuer', 'loginHost')
+      const clientId = c.str(lh, 'clientId', 'loginHost')
+      const name = c.str(lh, 'name', 'loginHost')
+      if (issuer && clientId && name) loginHost = { issuer: issuer.replace(/\/+$/, ''), clientId, name }
+    }
+  }
+
+  const sitesRaw = c.obj(raw, 'sites', '(root)')
+  const sites: Record<string, SiteConfig> = {}
+  if (sitesRaw) {
+    if (!Object.keys(sitesRaw).length) c.fail('sites', 'expected at least one site')
+    for (const [id, s] of Object.entries(sitesRaw)) {
+      if (!SITE_ID.test(id)) {
+        c.fail(`sites.${id}`, `site id must match ${SITE_ID}`)
+        continue
+      }
+      const parsed = site(c, s, `sites.${id}`)
+      if (parsed) sites[id] = parsed
+    }
+  }
+
+  if (c.problems.length || !org || !admins) throw new ConfigError(c.problems)
+  return { org, admins, loginHost, sites }
+}
+
+/** Parse `make-it-so.jsonc` text (comments and trailing commas allowed), then validate it. */
+export function parseConfig(text: string): MisConfig {
+  const errors: ParseError[] = []
+  const raw = parse(text, errors, { allowTrailingComma: true })
+  if (errors.length)
+    throw new ConfigError(errors.map(e => `offset ${e.offset}: ${printParseErrorCode(e.error)}`))
+  return validateConfig(raw)
+}

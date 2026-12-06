@@ -1,0 +1,114 @@
+import { describe, expect, it } from 'vitest'
+import devConfig from '../dev/make-it-so.jsonc?raw'
+import { ConfigError, parseConfig, validateConfig } from '../src/config'
+
+const problems = (raw: unknown): string[] => {
+  try {
+    validateConfig(raw)
+  } catch (e) {
+    if (e instanceof ConfigError) return e.problems
+    throw e
+  }
+  throw new Error('expected a ConfigError')
+}
+
+const site = {
+  name: 'Site',
+  url: 'https://example.org',
+  repos: { private: 'org/site-dev' },
+  editable: [{ prefix: 'pages/', ext: ['.tsx'] }],
+  commands: { install: 'pnpm install', dev: 'pnpm dev' },
+  preview: 'pages',
+  prompt: 'Edit pages.',
+}
+
+describe('parseConfig', () => {
+  it('parses the dev deployment, filling defaults', () => {
+    expect(parseConfig(devConfig)).toEqual({
+      org: 'Example Org',
+      admins: ['admin@example.org'],
+      loginHost: null,
+      sites: {
+        www: {
+          name: 'Example Org website',
+          url: 'https://example.org',
+          repos: { private: 'example-org/www-dev', public: 'example-org/www' },
+          base: 'main',
+          editable: [
+            { prefix: 'pages/', ext: ['.ts', '.tsx', '.css', '.scss'] },
+            { prefix: 'components/', ext: ['.ts', '.tsx', '.css', '.scss'] },
+            { prefix: 'public/images/', ext: ['.jpg', '.jpeg', '.png', '.webp', '.gif', '.avif', '.pdf'] },
+            { prefix: 'public/pdf/', ext: ['.pdf'] },
+          ],
+          commands: { install: 'pnpm install', dev: 'pnpm dev', build: 'pnpm build', test: 'pnpm test' },
+          preview: 'workers-builds',
+          prompt:
+            "You edit Example Org's website for its board members. Change only page content, components, styles and images. Ask before restructuring a page. Hand anything else to a developer.",
+          limits: { proposalsPerDay: 10 },
+        },
+        events: {
+          name: 'Example Org events calendar',
+          url: 'https://events.example.org',
+          repos: { private: 'example-org/events' },
+          base: 'main',
+          editable: [{ prefix: 'src/content/', ext: ['.md', '.mdx'] }],
+          commands: { install: 'pnpm install', dev: 'pnpm dev' },
+          preview: 'pages',
+          prompt: "You edit Example Org's events calendar. Change only event pages under src/content/.",
+          limits: { proposalsPerDay: 10 },
+        },
+      },
+    })
+  })
+
+  it('lowercases admins and trims a login host issuer', () => {
+    const config = validateConfig({
+      org: 'OA',
+      admins: ['Ada@Example.org'],
+      loginHost: { issuer: 'https://login.example.org/', clientId: 'mis', name: 'Example' },
+      sites: { www: site },
+    })
+    expect([config.admins, config.loginHost]).toEqual([
+      ['ada@example.org'],
+      { issuer: 'https://login.example.org', clientId: 'mis', name: 'Example' },
+    ])
+  })
+
+  it('reports JSONC syntax errors', () => {
+    expect(() => parseConfig('{ "org": }')).toThrow(new ConfigError(['offset 9: ValueExpected']))
+  })
+
+  it('reports every problem at once', () => {
+    expect(
+      problems({
+        org: '',
+        admins: ['not-an-email'],
+        extra: 1,
+        sites: {
+          Bad_Id: site,
+          www: {
+            ...site,
+            url: 'http://example.org',
+            repos: { private: 'org/same', public: 'org/same' },
+            editable: [{ prefix: '../escape/', ext: ['tsx'] }],
+            commands: { install: 'pnpm install' },
+            preview: 'netlify',
+            limits: { proposalsPerDay: 0 },
+          },
+        },
+      }),
+    ).toEqual([
+      '(root).extra: unknown key',
+      '(root).org: expected a non-empty string',
+      '(root).admins[0]: expected a string matching /^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/',
+      'sites.Bad_Id: site id must match /^[a-z][a-z0-9-]{0,31}$/',
+      'sites.www.url: expected an https URL',
+      'sites.www.repos.public: must differ from repos.private',
+      'sites.www.editable[0].prefix: expected a relative directory ending in "/", without ".."',
+      'sites.www.editable[0].ext[0]: expected a string matching /^\\.[a-z0-9]+$/',
+      'sites.www.commands.dev: expected a non-empty string',
+      'sites.www.preview: expected one of workers-builds, pages',
+      'sites.www.limits.proposalsPerDay: expected a positive integer',
+    ])
+  })
+})

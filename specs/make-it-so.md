@@ -1,6 +1,6 @@
 # make-it-so: agent-editable sites, self-hosted per org
 
-Status: design, 2026-12-05, revised the same day after Ryan's review, his follow-up decisions, a review of Loom, the EPC session's runner research, and its answers on GitHub accounts, mirroring and hostnames. Nothing built. No GitHub repo yet (`runsascoded/make-it-so` and `make-it-so` on npm are free); Ryan hasn't okayed creating repos. "mis" is the short name, and the CLI's alias.
+Status: design, 2026-12-05, revised the same day after Ryan's review, his follow-up decisions, a review of Loom, the EPC session's runner research, and its answers on GitHub accounts, mirroring and hostnames. Slice 1 is built and tested locally (see First slices); nothing is deployed. No GitHub repo yet (`runsascoded/make-it-so` and `make-it-so` on npm are free); Ryan hasn't okayed creating repos. "mis" is the short name, and the CLI's alias.
 
 Sources:
 
@@ -190,7 +190,7 @@ Either way:
 - **Email codes are the default.** Board members use Gmail, Yahoo, employer and other addresses; email codes need no OAuth client at all. Resend, provisioned by `@open-athena/auth`'s script (fully scriptable; needs the zone on Cloudflare, which EPC now is).
 - **Google sign-in is optional**: one Google OAuth client per org, for the broker. Google has no API for creating these (`oa/auth` `specs/done/oauth-client-iac.md`), so it's a console click-set a setup skill drives. Apps and previews behind the broker then register as broker clients programmatically, with no further Google clients.
 - `login.oa.dev` admits only `openathena.ai`, so it's the login host only for OA's own sites.
-- Scopes per site: `<site>:propose`, `<site>:approve`, via `allowed_emails` / `allowlistPolicy` and `<AllowlistPanel>`.
+- Scopes per site: `<site>:propose` (editor) and `<site>:approve` (publisher, which implies editor), plus `admin` (manages the allowlist, publishes on every site), on `allowed_emails` rows through `allowlistPolicy`. Config `admins` get every scope, so they can add the first members. The gate re-reads scopes on every request, so removing someone takes effect at once. The allowlist is edited on make-it-so's own Members page, which checks scopes against the configured sites, rather than `<AllowlistPanel>`, which grants one fixed scope set.
 - Emailed approve links follow `@open-athena/auth`'s decision-link design (signed verb + id, confirm page on GET, commit on POST).
 
 ## Model access and cost
@@ -301,6 +301,13 @@ Loom (`marin-community/loom`) is OA's session orchestrator for coding agents, li
 ## First slices
 
 1. Controller skeleton: `@open-athena/auth` sign-in (bundled, with email codes; or as a client of an existing login host), allowlist with per-site scopes, site config, D1 schema (sessions, chat journal, proposals, events, usage; ported from EPC where it applies).
+   - **Built 2026-12-05, local only** (`pnpm dev` on port 4158, against the example deployment in `dev/`; 29 tests in workerd against real D1):
+     - **Config**: `make-it-so.jsonc`, validated at build time into `virtual:make-it-so/config` by a Vite plugin (`src/vite.ts`), listing every problem at once (`src/config.ts`). Per site: name, URL, repos, base branch, editable rules (EPC's prefix-plus-extensions shape, for slice 2's patch check), commands, preview method, prompt, `proposalsPerDay`.
+     - **Databases**: `AUTH_DB` from `@open-athena/auth`'s migrations; `DB` from `migrations/0001_init.sql` with `proposals`, `sessions` (lifecycle and attention axes, draft or org visibility), `journal` (blocks keyed `(session, turn, seq)`), `proposal_events` and `usage`. Every session belongs to a proposal, created with it unless the session continues one; branches are `mis/<proposal-id>`.
+     - **Visibility**: a draft session is visible to its creator and the site's publishers. A draft proposal (no PR yet) is as private as its sessions, since its title can carry request text; once it has a PR, everyone with a role on the site sees it. Sites, sessions and proposals a member can't see are 404s.
+     - **Sign-in**: emailed codes through Resend (`RESEND_API_KEY`, `MAIL_FROM`), or OIDC against the login host (`/auth/login`, `LOGIN_CLIENT_SECRET`). For local work, `DEV_MAIL=console` logs the code mail and `DEV_SIGNIN=1` enables `/dev/signin`, both only on loopback hosts. `@open-athena/auth`'s share links, request-access and `/allowed` routes aren't mounted.
+     - **Deferred**: the bundled broker (`oidcProviderRoutes` on `login.<org-domain>`) to slice 5, when previews need it; approvals to slice 6; R2 attachments to slice 3.
+     - **UI**: React. Sign-in; sites; a site page (start a session, its sessions and proposals); a session page (journal, history); Members for admins (a role per site, admin, note).
 2. Runner: the session Durable Object starts a container on a branch and runs the harness (Claude Code) with the site's profile; model calls through the `Outbound` entrypoint to AI Gateway with the member's metadata and rate limits; build and test; return a patch; controller-side allowlist check.
 3. Chat, the session Durable Object, and the live preview from the sandbox's hot-reloading dev server: on a controller page first, then the widget on the live site (from Marina's `AgentPanel`); element picker.
 4. GitHub App and PR sync: create and update the proposal's PR; commit patches authored by the member; the status comment; approval check runs; webhooks into proposal events; GitHub account linking.

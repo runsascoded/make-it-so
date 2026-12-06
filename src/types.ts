@@ -1,0 +1,87 @@
+/** Shapes the controller's API returns, shared by the Worker and the UI. */
+import type { Role } from './scopes'
+
+export type ProposalStatus = 'draft' | 'open' | 'approved' | 'merged' | 'published' | 'closed'
+export type Lifecycle = 'created' | 'running' | 'suspended' | 'done' | 'error' | 'archived'
+
+export interface Proposal {
+  id: string
+  site: string
+  createdBy: string
+  createdAt: number
+  updatedAt: number
+  title: string | null
+  status: ProposalStatus
+  branch: string
+  prNumber: number | null
+  headSha: string | null
+  previewUrl: string | null
+  summary: string | null
+}
+
+export interface Session {
+  id: string
+  site: string
+  proposalId: string
+  createdBy: string
+  createdAt: number
+  updatedAt: number
+  title: string | null
+  lifecycle: Lifecycle
+  attention: 'ok' | 'attention' | 'blocked'
+  attentionMessage: string | null
+  visibility: 'draft' | 'org'
+  baseSha: string | null
+}
+
+export interface Block {
+  sessionId: string
+  turn: number
+  seq: number
+  kind: 'user' | 'agent' | 'tool' | 'permission' | 'status'
+  author: string | null
+  body: unknown
+  createdAt: number
+}
+
+export interface ProposalEvent {
+  kind: string
+  actor: string | null
+  sessionId: string | null
+  createdAt: number
+  detail: string | null
+}
+
+/** `GET /api/meta`, before sign-in: what the sign-in page should offer. */
+export interface Meta {
+  org: string
+  signIn: {
+    /** Emailed codes are configured (bundled identity, Resend or the dev console mailer). */
+    emailCodes: boolean
+    loginHost: { name: string } | null
+    /** `/dev/signin` is available (local dev only). */
+    dev: boolean
+  }
+}
+
+export interface SiteSummary {
+  id: string
+  name: string
+  url: string
+  role: Role
+}
+
+export interface Member {
+  email: string
+  scopes: string[]
+  note: string | null
+  addedBy: string | null
+  updatedAt: number
+}
+
+/** `GET /api/members` (admins). */
+export interface Members {
+  admins: string[]
+  sites: { id: string; name: string }[]
+  members: Member[]
+}

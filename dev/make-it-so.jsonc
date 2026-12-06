@@ -1,0 +1,37 @@
+// A local-development deployment: an example org with two sites. A real deployment's config repo holds a file like
+// this one (scaffolded by `mis init`), next to its `wrangler.jsonc`.
+{
+  "org": "Example Org",
+  // Every scope, ahead of the allowlist: they add the first editors and publishers.
+  "admins": ["admin@example.org"],
+  // Absent or null: members sign in here with emailed codes. Set to use the org's existing login host instead:
+  // "loginHost": { "issuer": "https://login.example.org", "clientId": "make-it-so", "name": "Example Org" },
+  "sites": {
+    "www": {
+      "name": "Example Org website",
+      "url": "https://example.org",
+      "repos": { "private": "example-org/www-dev", "public": "example-org/www" },
+      "base": "main",
+      // EPC's allowlist: page and component sources, styles, images and PDFs. SVG and HTML stay out of `public/`.
+      "editable": [
+        { "prefix": "pages/", "ext": [".ts", ".tsx", ".css", ".scss"] },
+        { "prefix": "components/", "ext": [".ts", ".tsx", ".css", ".scss"] },
+        { "prefix": "public/images/", "ext": [".jpg", ".jpeg", ".png", ".webp", ".gif", ".avif", ".pdf"] },
+        { "prefix": "public/pdf/", "ext": [".pdf"] },
+      ],
+      "commands": { "install": "pnpm install", "dev": "pnpm dev", "build": "pnpm build", "test": "pnpm test" },
+      "preview": "workers-builds",
+      "prompt": "You edit Example Org's website for its board members. Change only page content, components, styles and images. Ask before restructuring a page. Hand anything else to a developer.",
+      "limits": { "proposalsPerDay": 10 },
+    },
+    "events": {
+      "name": "Example Org events calendar",
+      "url": "https://events.example.org",
+      "repos": { "private": "example-org/events" },
+      "editable": [{ "prefix": "src/content/", "ext": [".md", ".mdx"] }],
+      "commands": { "install": "pnpm install", "dev": "pnpm dev" },
+      "preview": "pages",
+      "prompt": "You edit Example Org's events calendar. Change only event pages under src/content/.",
+    },
+  },
+}

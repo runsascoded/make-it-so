@@ -1,0 +1,19 @@
+import { cloudflare } from '@cloudflare/vite-plugin'
+import react from '@vitejs/plugin-react'
+import { defineConfig } from 'vite'
+import { makeItSoConfig } from './src/vite'
+
+// The local-development deployment in `dev/`. Port: "make-it-so" hashed into 3000–8999; `wrangler dev` would use 4159.
+export default defineConfig({
+  plugins: [
+    react(),
+    cloudflare({ configPath: 'dev/wrangler.jsonc' }),
+    makeItSoConfig({ path: 'dev/make-it-so.jsonc' }),
+  ],
+  server: {
+    port: 4158,
+    strictPort: true,
+    host: true,
+    allowedHosts: true, // trusted-tailnet dev server, reached by bare MagicDNS name
+  },
+})

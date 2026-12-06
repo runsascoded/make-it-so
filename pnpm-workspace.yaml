@@ -1,0 +1,5 @@
+# Workspace-dev config, kept out of `package.json` so a published manifest doesn't carry it.
+onlyBuiltDependencies:
+  - esbuild
+  - workerd
+  - '@parcel/watcher'

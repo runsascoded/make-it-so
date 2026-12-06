@@ -1,0 +1,82 @@
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import type { Block, Members, Meta, Proposal, ProposalEvent, Session, SiteSummary } from '../types'
+
+export class ApiError extends Error {
+  constructor(
+    readonly status: number,
+    message: string,
+  ) {
+    super(message)
+  }
+}
+
+async function call<T>(path: string, init?: { method: string; body?: unknown }): Promise<T> {
+  const res = await fetch(path, {
+    method: init?.method ?? 'GET',
+    credentials: 'same-origin',
+    headers: init?.body === undefined ? undefined : { 'content-type': 'application/json' },
+    body: init?.body === undefined ? undefined : JSON.stringify(init.body),
+  })
+  const data = await res.json().catch(() => null)
+  if (!res.ok) throw new ApiError(res.status, (data as { error?: string } | null)?.error ?? `${res.status} ${res.statusText}`)
+  return data as T
+}
+
+export const useMeta = () => useQuery({ queryKey: ['meta'], queryFn: () => call<Meta>('/api/meta'), staleTime: Infinity })
+
+export const useSites = () => useQuery({ queryKey: ['sites'], queryFn: () => call<SiteSummary[]>('/api/sites') })
+
+export interface SiteDetail {
+  site: SiteSummary
+  sessions: Session[]
+  proposals: Proposal[]
+}
+
+export const useSite = (site: string) =>
+  useQuery({ queryKey: ['site', site], queryFn: () => call<SiteDetail>(`/api/sites/${encodeURIComponent(site)}`) })
+
+export interface SessionDetail {
+  site: SiteSummary
+  session: Session
+  proposal: Proposal
+  journal: Block[]
+  events: ProposalEvent[]
+}
+
+export const useSession = (site: string, id: string) =>
+  useQuery({
+    queryKey: ['session', site, id],
+    queryFn: () => call<SessionDetail>(`/api/sites/${encodeURIComponent(site)}/sessions/${encodeURIComponent(id)}`),
+  })
+
+export function useCreateSession(site: string) {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: (body: { title?: string; prompt?: string; proposalId?: string }) =>
+      call<{ session: Session; proposal: Proposal }>(`/api/sites/${encodeURIComponent(site)}/sessions`, { method: 'POST', body }),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ['site', site] }),
+  })
+}
+
+export const useMembers = () => useQuery({ queryKey: ['members'], queryFn: () => call<Members>('/api/members') })
+
+export function usePutMember() {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: ({ email, scopes, note }: { email: string; scopes: string[]; note?: string | null }) =>
+      call(`/api/members/${encodeURIComponent(email)}`, { method: 'PUT', body: { scopes, note } }),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ['members'] }),
+  })
+}
+
+export function useRemoveMember() {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: (email: string) => call(`/api/members/${encodeURIComponent(email)}`, { method: 'DELETE' }),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ['members'] }),
+  })
+}
+
+export async function signOut() {
+  await fetch('/api/auth/logout', { method: 'POST', credentials: 'same-origin' })
+}

@@ -1,0 +1,397 @@
+:root {
+  color-scheme: light dark;
+  --bg: #f7f6f3;
+  --panel: #ffffff;
+  --fg: #23211e;
+  --muted: #6d675f;
+  --line: #dedad3;
+  --accent: #2f5fb3;
+  --accent-fg: #ffffff;
+  --danger: #b3261e;
+  --chip: #ece9e3;
+  --notice-bg: #fbf1d4;
+  --notice-fg: #5f4600;
+  --ok: #1f7a4a;
+  --tip-bg: #23211e;
+  --tip-fg: #f7f6f3;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #1b1a18;
+    --panel: #242320;
+    --fg: #e9e5dd;
+    --muted: #a19b91;
+    --line: #3a3834;
+    --accent: #8fb4f0;
+    --accent-fg: #14161a;
+    --danger: #f2b8b5;
+    --chip: #34322e;
+    --notice-bg: #3f3412;
+    --notice-fg: #f1d68b;
+    --ok: #7fd1a3;
+    --tip-bg: #e9e5dd;
+    --tip-fg: #1b1a18;
+  }
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--fg);
+  font: 15px/1.55 system-ui, -apple-system, 'Segoe UI', sans-serif;
+}
+
+a {
+  color: var(--accent);
+}
+
+h1 {
+  font-size: 1.6rem;
+  line-height: 1.25;
+  margin: 0 0 0.5rem;
+}
+
+h2 {
+  font-size: 1.1rem;
+  margin: 2rem 0 0.6rem;
+}
+
+code {
+  font: 0.85em ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+.muted {
+  color: var(--muted);
+}
+
+.error {
+  color: var(--danger);
+}
+
+.notice {
+  padding: 0.5rem 0.75rem;
+  border-radius: 6px;
+  background: var(--notice-bg);
+  color: var(--notice-fg);
+  font-size: 0.9rem;
+}
+
+// Layout
+
+.top {
+  display: flex;
+  align-items: center;
+  gap: 1rem;
+  padding: 0.7rem 1.25rem;
+  border-bottom: 1px solid var(--line);
+  background: var(--panel);
+
+  .org {
+    font-weight: 600;
+    color: var(--fg);
+    text-decoration: none;
+  }
+
+  nav {
+    display: flex;
+    gap: 0.9rem;
+
+    a {
+      color: var(--muted);
+      text-decoration: none;
+
+      &.active,
+      &:hover {
+        color: var(--fg);
+      }
+    }
+  }
+
+  .spacer {
+    flex: 1;
+  }
+
+  .who {
+    font-size: 0.9rem;
+  }
+}
+
+.page {
+  max-width: 64rem;
+  margin: 0 auto;
+  padding: 2rem 1.25rem 4rem;
+}
+
+.wall {
+  max-width: 26rem;
+  margin: 14vh auto 0;
+  padding: 0 1.25rem;
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+
+  h1 {
+    margin: 0;
+  }
+
+  p {
+    margin: 0;
+  }
+
+  .dev {
+    margin-top: 1.5rem;
+    padding-top: 1rem;
+    border-top: 1px dashed var(--line);
+  }
+}
+
+.crumbs {
+  margin: 0 0 0.4rem;
+  font-size: 0.9rem;
+}
+
+.stack {
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+}
+
+.row {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+
+  &.wrap {
+    flex-wrap: wrap;
+  }
+}
+
+.panel {
+  margin: 1.5rem 0;
+  padding: 1rem 1.1rem;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--panel);
+
+  h2 {
+    margin: 0;
+  }
+}
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+  font-size: 0.85rem;
+
+  &.inline {
+    flex-direction: row;
+    align-items: center;
+    gap: 0.4rem;
+    align-self: flex-end;
+    padding-bottom: 0.45rem;
+  }
+}
+
+// Controls
+
+.input {
+  font: inherit;
+  color: inherit;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 0.45rem 0.6rem;
+  min-width: 0;
+
+  &:focus {
+    outline: 2px solid var(--accent);
+    outline-offset: -1px;
+  }
+}
+
+input.input,
+textarea.input {
+  flex: 1;
+}
+
+textarea.input {
+  resize: vertical;
+}
+
+.button {
+  font: inherit;
+  cursor: pointer;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 0.45rem 0.9rem;
+  background: var(--panel);
+  color: var(--fg);
+  text-align: center;
+  text-decoration: none;
+  white-space: nowrap;
+
+  &.primary {
+    background: var(--accent);
+    border-color: var(--accent);
+    color: var(--accent-fg);
+  }
+
+  &.link {
+    border: none;
+    background: none;
+    padding: 0;
+    color: var(--accent);
+  }
+
+  &.danger {
+    color: var(--danger);
+  }
+
+  &:disabled {
+    opacity: 0.5;
+    cursor: default;
+  }
+}
+
+// Lists
+
+.cards {
+  list-style: none;
+  padding: 0;
+  margin: 1rem 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(16rem, 1fr));
+  gap: 0.8rem;
+
+  .card {
+    display: flex;
+    flex-direction: column;
+    gap: 0.2rem;
+    padding: 1rem;
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    background: var(--panel);
+    color: var(--fg);
+    text-decoration: none;
+
+    &:hover {
+      border-color: var(--accent);
+    }
+
+    .badge {
+      align-self: flex-start;
+      margin-top: 0.4rem;
+    }
+  }
+}
+
+table.list {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.92rem;
+
+  th,
+  td {
+    text-align: left;
+    padding: 0.5rem 0.6rem 0.5rem 0;
+    border-bottom: 1px solid var(--line);
+    vertical-align: middle;
+  }
+
+  th {
+    font-weight: 500;
+    color: var(--muted);
+    font-size: 0.85rem;
+  }
+
+  tr.config td:first-child {
+    font-weight: 500;
+  }
+}
+
+.badge,
+.chip {
+  display: inline-block;
+  padding: 0 0.45rem;
+  margin-right: 0.3rem;
+  border-radius: 999px;
+  background: var(--chip);
+  font-size: 0.78rem;
+  line-height: 1.6;
+}
+
+.badge.approve,
+.chip.merged,
+.chip.published,
+.chip.done {
+  color: var(--ok);
+}
+
+.chip.error,
+.chip.blocked {
+  color: var(--danger);
+}
+
+.chip.attention {
+  background: var(--notice-bg);
+  color: var(--notice-fg);
+}
+
+.journal {
+  list-style: none;
+  padding: 0;
+  margin: 0 0 1rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+
+  .block {
+    padding: 0.6rem 0.8rem;
+    border-radius: 10px;
+    background: var(--panel);
+    border: 1px solid var(--line);
+
+    &.user {
+      align-self: flex-end;
+      max-width: 85%;
+    }
+
+    .meta {
+      font-size: 0.8rem;
+    }
+
+    .text {
+      white-space: pre-wrap;
+    }
+  }
+}
+
+.events {
+  padding-left: 1.2rem;
+  font-size: 0.9rem;
+}
+
+// Tooltips
+
+.tip-ref {
+  text-decoration: underline dotted var(--muted);
+  text-underline-offset: 2px;
+  cursor: default;
+}
+
+.tip {
+  z-index: 10;
+  padding: 0.2rem 0.5rem;
+  border-radius: 5px;
+  background: var(--tip-bg);
+  color: var(--tip-fg);
+  font-size: 0.8rem;
+  white-space: nowrap;
+}
