@@ -74,6 +74,9 @@ editor signs in (oa/auth) on the live site → opens the chat, picks elements, d
 - **Chat on the live site.** Signed-in editors see a chat panel on the site. It talks to the session's Durable Object, which streams events (agent messages, tool calls, file changes, build and test results) to everyone viewing the session. Marina's `AgentPanel` is the starting point (see Prior art: Loom).
 - **Live preview (v0).** The sandbox runs the site's dev server on the session's working tree, so the preview hot-reloads within seconds of an edit. It is served through the controller, behind sign-in.
 - **Element picker.** Clicking an element on the page (live site or preview) sends its text, selector and, where the build can provide one, source location into the chat, as bounded page context marked as untrusted data.
+- **Files and images in the composer** (Ryan, 2026-12-05): drag and drop, paste (screenshots, copied images and files), and the OS file picker with multiple selection. Images go inline, where the cursor was: Claude Code's terminal UI inserts an `[Image #1]` placeholder at the cursor, while claude.ai's web and mobile apps attach images beside the message rather than at a position in its text. Position matters here ("put this photo here, and this one under it").
+  - v0: a plain text box with placeholders at the cursor and a thumbnail strip; the message is stored and sent as interleaved text and image blocks, which the Messages API accepts in one user turn, and the chat shows the images in place. A rich editor that renders images inside the text box is a later option if placeholders feel clunky.
+  - Images and files are attachments (see Proposals and PRs): R2, caps on count, size and type, checked server-side. Images the site will use (a new photo for a page) reach the agent both as image input and as files in the workspace, so it can place them in `public/images/`.
 - **A system prompt per site**, with guardrails: what the agent may change, tone, when to hand off to a developer. It is a Loom-style restricted profile. The prompt guides; the hard limits (allowlist, no write credentials, approval to publish) are enforced outside the model.
 - **Direct text edits (later slice).** Edit a text element in place and get a commit without an agent run. Needs a mapping from rendered text back to source; until then the picker plus "change this to …" covers it.
 
@@ -83,7 +86,8 @@ A session is the record of who asked for what, and what the agent did about it.
 
 - Stored per org: an index in D1, the chat journal in the session's Durable Object (and D1/R2 for history), attachments in R2.
 - Linked to its proposal: the PR, commits and preview deploys. A proposal can have several sessions (iterations, different editors).
-- A private draft until published, like transcripts.oa.dev drafts: visible to the editor who started it and the site's publishers. Publishing makes it visible within the org, never on the public repo.
+- A private draft until published, like transcripts.oa.dev drafts: visible to the editor who started it and the site's publishers. Publishing makes it visible within the org, or publicly.
+- **Open transcripts, per site** (Ryan's idea: "open source = open transcripts", since the session is closer to the real source than the diff; the EPC session's framing, undecided): sessions have transcripts.oa.dev's visibility levels (private, org, public), with secrets redacted before publishing, and a public commit links to the session that produced it once that session is public. Each site sets the default: for EPC, the requester's choice, defaulting to private, since a chat is their own words and often internal; for OA, public.
 - Browsable: sessions per site and per person; each proposal page lists its sessions.
 - Lifecycle, journal, history and review contracts follow Loom's (see Prior art: Loom).
 
@@ -107,7 +111,8 @@ Not taken:
 
 - **GitHub Actions.** Logs on public repos are public. On private repos it works, but each run costs minutes, takes 30–60s to start, and keeps no session between turns, which a chat needs. EPC's three-job workflow stays as a reference.
 - **Claude Managed Agents**, the managed fallback if self-hosting the runner proves too costly to operate: $0.08 per running session-hour plus tokens, Claude only, transcripts stored at Anthropic (zero data retention doesn't cover them), and no documented inbound ports, so no live preview. An alpha `cloudflare/claude-managed-agents` template runs its tools in your own container.
-- **E2B, Daytona, Modal, Vercel Sandbox**: hosted sandboxes; the agent loop would still be ours, and they're outside the org's Cloudflare account.
+- **E2B, Daytona, Modal, Vercel Sandbox**: hosted sandboxes; the agent loop would still be ours, and they're outside the org's Cloudflare account. Modal's CPU-only sandboxes would cost about $5 for 20 hours a month, inside its free credit (EPC session); it's the fallback if Cloudflare's containers disappoint.
+- **Together AI** is the nearest thing to one vendor for both halves: Together Code Sandbox (CodeSandbox's microVMs, which Together bought in December 2024, with a preview URL per open port, `{id}-{port}.csb.app`) plus inference for many open-weight models. The agent loop would still be ours (OpenCode, since Together serves open-weight models rather than Claude), and it's another account outside the org's Cloudflare. Worth a look if cheaper open models become the default. No hosted agent loop found there (checked 2026-12-05).
 - **VibeSDK**: not reusable beyond its wildcard-preview setup.
 
 Sources: [Containers pricing], [Sandbox lifetime], [Sandbox previews], [coding agent runner], [coding agents], [OpenCode harness], [faster agent sandboxes], [Managed Agents environments], [Claude Code LLM gateway].
@@ -146,7 +151,8 @@ GitHub stays a first-class place to work for the people who use it.
 
 - **One GitHub App per deployment**, named for the org, with its logo, posting as `<app-slug>[bot]`. No GitHub account per member: GitHub's terms allow one free account per person or legal entity, plus one machine account used only for automation, so org-run accounts like "Maureen (make-it-so)" aren't allowed, and GitHub accounts can't be merged later. GitHub's product for org-provisioned per-person accounts is Enterprise Managed Users, which needs Enterprise Cloud; out of scope. (Ryan asked; the EPC session's research, from GitHub's Terms of Service and "Types of GitHub accounts".)
 - **Commits**: the author is the requesting member, the committer is the GitHub App, and an agent `Co-Authored-By` trailer credits the model. Members without GitHub accounts appear under their name with a pseudonymous address, so GitHub shows no avatar; make-it-so's UI shows theirs.
-- **Commit addresses**: a member's GitHub noreply address if they've linked a GitHub account (so GitHub shows their avatar and profile), otherwise an org-scoped pseudonymous address on a domain that receives no mail. Their real email only if they opt in. The same rule applies in the private repo, so a member's address doesn't change when credit reaches the public repo.
+- **Commit addresses**: a member's GitHub noreply address if they've linked a GitHub account (so GitHub shows their avatar and profile), otherwise an org-scoped pseudonymous address on a domain that receives no mail. Their real email only if they opt in, asked once at first sign-in. The same rule applies in the private repo, so a member's address doesn't change when credit reaches the public repo. (Ryan asked why not always use the email make-it-so knows. The EPC session's answer: with `main` mirrored publicly, every author email ends up harvestable in the public history, and most members use personal addresses; an org's own addresses, like @embankment.org once EPC is on Google Workspace, would be a fine default. Ryan: "it comes back to what the point is of the repo being public"; see Publishing.)
+- **Speaking for people without GitHub accounts**: the App says whom it acts for ("on behalf of Maureen"), as Linear's and Jira's GitHub integrations do. Loom's `loom-oa-dev[bot]` is an App too, but it speaks for itself, and the people who trigger it already have GitHub accounts.
 - **Linking a GitHub account** goes through the GitHub App's own user authorization (Loom's "one registration, not two"), not a separate OAuth app. The App then acts on the member's behalf with a user access token, so GitHub shows their avatar with the App's badge. Linked members are @-mentioned and get review requests, and their PR comments sync back into the proposal, so they can work on the PR directly.
 - **The PR stays tidy**:
   - an agent-written description, attributed to the requester and kept current (Loom's session doc)
@@ -166,6 +172,13 @@ The private repo is where work happens; the public repo mirrors `main` as it goe
 - Existing public repos (EPC's `embankmentjc/www`) keep their history: the private repo starts as a copy of it, so the SHAs already match and the public history continues unbroken. Until slice 6, EPC's publishing is the EPC session pushing `main` to `www` after deploys.
 - PRs opened on the public repo are imported into the private repo as proposals, crediting their authors; the public PR is closed with a link once the change is published.
 
+Why keep a public repo at all, if the sessions are the real source (Ryan asked, 2026-12-05): as make-it-so's reference deployment, which its docs can point at; for continuity, since anyone can rebuild the site from it; and for transparency. Nobody needs to read it for those to hold, and it costs nothing once automated. Ryan agreed on all three, and wants it as close to the primary source of the live site as possible.
+
+Which repo production deploys from is open (question 9):
+
+- **A:** production deploys from the private repo; the public repo gets `main` after each deploy. One Worker and one build connection.
+- **B:** production keeps deploying from the public repo, so it is literally the source of the live site; the private repo gets a second, preview-only Worker, and pushing `main` to the public repo is the go-live step. One more Worker and build connection. The EPC session leans to B, as make-it-so's default for orgs with a public repo.
+
 ## Trust
 
 Carried over from EPC's prototype, which the HCCS survey reviewed, and adjusted for an agent with a shell:
@@ -174,7 +187,7 @@ Carried over from EPC's prototype, which the HCCS survey reviewed, and adjusted 
 - Nothing holding a write credential runs code the agent wrote. The sandbox returns a patch; the controller applies it to the index only and judges it against the site's allowlist from a trusted checkout of `main` (`check-paths.mjs`, with exact tests).
 - The agent may run anything inside its sandbox (build, tests, dev server), and the sandbox holds nothing worth stealing (see Runner).
 - The patch is the boundary. Default allowlist (EPC's): page/component sources, styles, images and PDFs; never server code, build config, workflows, package manifests, routes, `_headers`/`_redirects`, SVG or HTML under `public/`, agent configuration, symlinks or executables. A broader request goes to a developer.
-- Previews carry no production secrets and require sign-in.
+- Previews carry no production secrets and require sign-in. Today EPC's branch builds are preview versions of the production Worker, sharing its database and Constant Contact credentials; Worker Previews give each branch separate preview bindings (empty on `epc-www` so far), so a preview gets its own small database and no third-party keys.
 - Chat text, page context and attachments are data: they reach the agent as conversation and files, marked as untrusted, never interpolated into a shell command or the system prompt.
 - The GitHub credential is a GitHub App installed on the org's repos, with Contents and Pull requests write (and Checks write, for approvals) on the configured repos only. Only the controller holds it.
 
@@ -313,7 +326,7 @@ Loom (`marin-community/loom`) is OA's session orchestrator for coding agents, li
 4. GitHub App and PR sync: create and update the proposal's PR; commit patches authored by the member; the status comment; approval check runs; webhooks into proposal events; GitHub account linking.
 5. Proposal previews: EPC's Workers Builds branch previews, gated by sign-in through the broker; the Worker preview host gap resolved upstream.
 6. Approve → merge → production deploy → publish to the public repo; importing public PRs.
-7. `mis init` / `mis up` and the setup skills. Then stand up EPC: a private `embankmentjc/www-dev` (Ryan's proposed name; not created) with Workers Builds repointed to it, and `embankmentjc/www` receiving publish commits. Then HCCS.
+7. `mis init` / `mis up` and the setup skills. Then stand up EPC: the private `embankmentjc/www-dev` (created by the EPC session on 2026-12-05, holding the public repo's four branches at the same commits), wired to Workers Builds per question 9's answer, and `embankmentjc/www` mirroring `main`. Then HCCS.
 8. Session browsing and publishing; staged reviews; the usage view.
 9. Direct text edits.
 
@@ -327,6 +340,7 @@ Loom (`marin-community/loom`) is OA's session orchestrator for coding agents, li
 6. **Model routing: AI Gateway (recommended) or OpenRouter.** The EPC session's research favors AI Gateway in each org's account (see Model access); Ryan hasn't decided.
 7. **Loom's license**, before copying any of its code (see Prior art: Loom).
 8. **The pseudonymous commit address**: which domain, and whether it should be stable across an org's sites.
+9. **Deploy from the private or the public repo** (A or B under Publishing). Ryan is deciding for EPC; the answer sets make-it-so's default.
 
 [Containers pricing]: https://developers.cloudflare.com/containers/pricing/
 [Sandbox lifetime]: https://developers.cloudflare.com/sandbox/concepts/lifetime/
