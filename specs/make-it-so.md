@@ -37,7 +37,7 @@ Nothing combines editors without GitHub accounts, an existing custom codebase, a
 1. **Repo** `runsascoded/make-it-so` (not created yet).
 2. **Per-org deployment, no shared infrastructure.** Each org has its own Cloudflare account (Workers Paid, $5/month, is assumed), Resend account, Anthropic organization, and sign-in. Nothing assumes global state shared across orgs.
 3. **Deployed and operated, from a pinned release.** An org's config repo pins a make-it-so release, the way apps pin `@open-athena/auth`. `mis init` scaffolds it, `mis up` reconciles its infrastructure, and upgrading is bumping the pin and re-running `mis up` (see Operating). make-it-so uses `@open-athena/auth` and `prvw` the same way: as a user, not a fork. Gaps found in either go upstream as specs in those repos.
-4. **A private working repo; the public repo gets what goes live.** Each site's working repo is private (`<org>/www-dev`), so iteration, discarded ideas and draft copy stay private. After each successful production deploy, the existing public repo receives `main` as deployed, with intermediate commits and request text already gone because `main` only takes clean squash merges (see Publishing). Some sites stay private entirely.
+4. **A private working repo; the public repo gets what goes live.** Each site's working repo is private (`<org>/www-dev`), so iteration, discarded ideas and draft copy stay private. The public repo receives `main` exactly, with intermediate commits and request text already gone because `main` only takes clean squash merges, and production deploys from it (see Publishing). Some sites stay private entirely.
 5. **Proposals sync both ways with PRs.** Each proposal is backed by a PR in the private repo. Agent changes are pushed to it; a developer's commits and comments on it show up in the proposal.
 6. **Setup is IaC plus agent skills.** Scripts and APIs where they exist; Claude Code skills that drive the browser for console-only steps.
 7. **make-it-so owns {user}×{agent} access.** Per-user metering, rate limits and budgets, enforced before each model call, with its own usage view. A core value-add, not something to approximate with per-user API keys (see Model access).
@@ -51,6 +51,7 @@ Nothing combines editors without GitHub accounts, an existing custom codebase, a
 15. **GitHub stays a good place to work.** make-it-so must not recreate a worse GitHub user layer, with one bot posting for everyone. Commits are authored by the requesting member, with the agent as co-author; members can link GitHub accounts; the PR carries a tidy summary, not the chat (see GitHub). (Ryan's concern and commit-author idea; the details are the EPC session's.)
 16. **Sign-in: the org's login host if it has one, else a bundled one** on `login.<org-domain>` (see Identity). (Ryan asked whether orgs would differ this way; this is the EPC session's answer.)
 17. **Loom: copy what fits rather than reinvent it** (see Prior art: Loom).
+18. **Production deploys from the public repo** (Ryan chose option B for EPC, 2026-12-05; make-it-so's default for sites with a public repo). The public repo is then literally the source of the live site, and make-it-so's reference deployment. The private repo gets a second, preview-only Worker. Sites without a public repo deploy production from the private one.
 
 ## Shape
 
@@ -61,8 +62,8 @@ editor signs in (oa/auth) on the live site → opens the chat, picks elements, d
   → controller: judges the agent's patch against the site's allowlist, commits it to the proposal's PR (authored by the editor)
   → the site's own branch build gives a durable preview URL, gated by sign-in
   → others review the preview and the session; follow-ups continue it, or start another session on the same PR
-  → a publisher approves a specific head SHA (a check run the `main` ruleset requires) → merge → production deploy
-  → after a successful deploy: push `main` (same commits) to the public repo
+  → a publisher approves a specific head SHA (a check run the `main` ruleset requires) → squash merge into the private `main`
+  → push `main` (same commits) to the public repo, whose build deploys production
 ```
 
 **One deployment per org, serving that org's sites.** A deployment is a small config repo holding `make-it-so.jsonc` and `wrangler.jsonc`, pinning the make-it-so version. Per site: private and public repos (or no public one), base branch, editable-path allowlist, dev/build/test commands, preview method, system prompt, per-user limits. Who edits and publishes each site is the allowlist's job, not the config's (see Identity). One org's people sign in once for all of its sites.
@@ -119,7 +120,7 @@ Sources: [Containers pricing], [Sandbox lifetime], [Sandbox previews], [coding a
 
 ### Hostnames
 
-Proposed by the EPC session (2026-12-05); Ryan hasn't confirmed the `dev.` part:
+Proposed by the EPC session and confirmed by Ryan (2026-12-05):
 
 - **`dev.<org-domain>` is the editors' entry point**: the site plus sign-in and the chat widget, pairing with the `www-dev` repo. The apex and `www` stay the plain public site. (EPC's `dev.embankment.org` is an alias for production until then.)
 - **Not staging**: no promote step between merge and live; for orgs like EPC, merged means live.
@@ -128,7 +129,7 @@ Proposed by the EPC session (2026-12-05); Ryan hasn't confirmed the `dev.` part:
 ### Previews
 
 - **Session previews**: the container's dev server, live while the session is, at `<session>.<preview-domain>`. Each org gets a cheap separate preview domain: path-based `workers.dev/previews/<name>/` breaks absolute URLs, per-session hostnames need a wildcard route on a zone, Universal SSL covers only one subdomain level, and a separate domain keeps preview code away from the production domain's cookies. Previews sign in through an `@open-athena/auth` preview client, whose one-label wildcard callback fits exactly. A session ends by pushing its branch, which the site's build turns into the durable proposal preview.
-- **Proposal previews**: the site's own branch build of the PR, durable. Agent-authored PRs on a private repo don't need `prvw`'s untrusted-PR gate (`pull_request_target`, `/preview <sha>` approvals), because the PR author is the pipeline itself.
+- **Proposal previews**: the site's own branch build of the PR, durable, by the private repo's preview-only Worker (decision 18), whose preview bindings hold no production data or third-party keys. Agent-authored PRs on a private repo don't need `prvw`'s untrusted-PR gate (`pull_request_target`, `/preview <sha>` approvals), because the PR author is the pipeline itself.
   - Workers Builds builds non-production branches and gives a preview URL (what EPC uses today), or Worker Previews (`wrangler preview`, Wrangler ≥ 4.135, 2026-09), which don't inherit production settings.
   - Pages projects: branch `pr-N` hosts.
 
@@ -163,31 +164,28 @@ GitHub stays a first-class place to work for the people who use it.
 
 ### Publishing
 
-The private repo is where work happens; the public repo mirrors `main` as it goes live. (The EPC session's simplification of 2026-12-05, replacing a one-commit-per-deploy rewrite; Ryan hasn't confirmed it. It answers his "stripped of intermediate commits, messages reworked" at merge time instead of at publish time.)
+The private repo is where work happens; the public repo mirrors `main`, and production deploys from it (decision 18). This answers Ryan's "stripped of intermediate commits, messages reworked" at merge time rather than at publish time. (The EPC session's design of 2026-12-05, which replaced a one-commit-per-deploy rewrite; Ryan confirmed it by choosing option B.)
 
 - `main` only advances by squash merges (ruleset: PRs required, squash only), each with a message make-it-so writes at merge time: the proposal's title and summary, its author, and `Co-Authored-By` trailers for the agent and for other members who worked on it, by the address rule above. Never request text.
-- After each successful production deploy, make-it-so pushes `main` at the deployed SHA to the public repo: the same commits and SHAs, fast-forward only. Nothing is rewritten at publish time, so the publish step is a push, and a public SHA is the deployed private SHA.
-- **Consequence: everything on `main` is public.** Material that must stay private (internal specs, notes) can't live on `main`; it stays on branches, in PRs, or in another repo. The per-site publish exclusions the earlier design had are gone.
-- Never proposal branches. A public push can't be undone, so the merge-message rules are tested, and the push refuses anything but a fast-forward.
-- Existing public repos (EPC's `embankmentjc/www`) keep their history: the private repo starts as a copy of it, so the SHAs already match and the public history continues unbroken. Until slice 6, EPC's publishing is the EPC session pushing `main` to `www` after deploys.
+- **Going live is a push.** After the merge, make-it-so pushes the private `main` to the public repo: the same commits and SHAs, fast-forward only. The public repo's production build deploys it, so a public SHA is the deployed SHA.
+- A commit is public before its deploy finishes. If the build fails, the fix is another proposal; nothing is retracted, since a public push can't be undone. So the merge-message rules are tested, and the push refuses anything but a fast-forward.
+- **Consequence: everything on `main` is public.** Material that must stay private (internal specs, notes) can't live on `main`; it stays on branches, in PRs, or in another repo. The per-site publish exclusions the earlier design had are gone. For EPC this changes nothing: today's `main` is already the public `www`, and `vols/` and signup CSVs aren't tracked.
+- Never proposal branches.
+- Existing public repos (EPC's `embankmentjc/www`) keep their history: the private repo starts as a copy of it, so the SHAs already match and the public history continues unbroken. Until slice 6, the EPC session merges in `www-dev` and pushes `main` to `www` itself.
 - PRs opened on the public repo are imported into the private repo as proposals, crediting their authors; the public PR is closed with a link once the change is published.
 
-Why keep a public repo at all, if the sessions are the real source (Ryan asked, 2026-12-05): as make-it-so's reference deployment, which its docs can point at; for continuity, since anyone can rebuild the site from it; and for transparency. Nobody needs to read it for those to hold, and it costs nothing once automated. Ryan agreed on all three, and wants it as close to the primary source of the live site as possible.
-
-Which repo production deploys from is open (question 9):
-
-- **A:** production deploys from the private repo; the public repo gets `main` after each deploy. One Worker and one build connection.
-- **B:** production keeps deploying from the public repo, so it is literally the source of the live site; the private repo gets a second, preview-only Worker, and pushing `main` to the public repo is the go-live step. One more Worker and build connection. The EPC session leans to B, as make-it-so's default for orgs with a public repo.
+Why keep a public repo at all, if the sessions are the real source (Ryan asked, 2026-12-05): as make-it-so's reference deployment, which its docs can point at; for continuity, since anyone can rebuild the site from it; and for transparency. Nobody needs to read it for those to hold, and it costs nothing once automated. Ryan agreed on all three, and wants it as close to the primary source of the live site as possible, hence decision 18.
 
 ## Trust
 
 Carried over from EPC's prototype, which the HCCS survey reviewed, and adjusted for an agent with a shell:
 
 - `main` requires a PR (repository ruleset, squash merges only) and make-it-so's approval check; only a publisher can approve.
+- Because a push to the public repo's `main` deploys production (decision 18), that branch accepts pushes only from the GitHub App: a ruleset that blocks updates for everyone, with the App as the only bypass actor. Otherwise anyone with write access there could deploy without an approval.
 - Nothing holding a write credential runs code the agent wrote. The sandbox returns a patch; the controller applies it to the index only and judges it against the site's allowlist from a trusted checkout of `main` (`check-paths.mjs`, with exact tests).
 - The agent may run anything inside its sandbox (build, tests, dev server), and the sandbox holds nothing worth stealing (see Runner).
 - The patch is the boundary. Default allowlist (EPC's): page/component sources, styles, images and PDFs; never server code, build config, workflows, package manifests, routes, `_headers`/`_redirects`, SVG or HTML under `public/`, agent configuration, symlinks or executables. A broader request goes to a developer.
-- Previews carry no production secrets and require sign-in. Today EPC's branch builds are preview versions of the production Worker, sharing its database and Constant Contact credentials; Worker Previews give each branch separate preview bindings (empty on `epc-www` so far), so a preview gets its own small database and no third-party keys.
+- Previews carry no production secrets and require sign-in. Today EPC's branch builds are preview versions of the production Worker, sharing its database and Constant Contact credentials. The private repo's preview-only Worker (decision 18) ends that: its preview bindings get their own small database and no third-party keys.
 - Chat text, page context and attachments are data: they reach the agent as conversation and files, marked as untrusted, never interpolated into a shell command or the system prompt.
 - The GitHub credential is a GitHub App installed on the org's repos, with Contents and Pull requests write (and Checks write, for approvals) on the configured repos only. Only the controller holds it.
 
@@ -242,7 +240,8 @@ make-it-so is deployed and operated, not just installed. The org's config repo p
 | Preview domain: registration, zone, wildcard route | registration in the console (skill); zone and route by API |
 | Cloudflare API token (bootstrap) | console; skill tees it up for the user to click Create |
 | GitHub App | the App Manifest flow (one confirm click; Loom's `loom setup github-app` is the reference), then install on the org's repos |
-| Private and public repos, `main` ruleset (PR + approval check) | `gh` API, from `mis up` |
+| Private and public repos, `main` ruleset (PR, squash only, approval check) | `gh` API, from `mis up` |
+| Builds: production from the public repo; a preview-only Worker from the private repo, with its own preview bindings | Workers Builds; connecting a repo is a console step (skill) |
 | Resend domain + DNS | `@open-athena/auth`'s Resend provisioning script |
 | Google OAuth client (optional) | console click-set; skill drives it, user clicks Create |
 | Login host clients, or the bundled broker and its clients | `@open-athena/auth` provider + `oa-client.mjs` |
@@ -325,8 +324,8 @@ Loom (`marin-community/loom`) is OA's session orchestrator for coding agents, li
 3. Chat, the session Durable Object, and the live preview from the sandbox's hot-reloading dev server: on a controller page first, then the widget on the live site (from Marina's `AgentPanel`); element picker.
 4. GitHub App and PR sync: create and update the proposal's PR; commit patches authored by the member; the status comment; approval check runs; webhooks into proposal events; GitHub account linking.
 5. Proposal previews: EPC's Workers Builds branch previews, gated by sign-in through the broker; the Worker preview host gap resolved upstream.
-6. Approve → merge → production deploy → publish to the public repo; importing public PRs.
-7. `mis init` / `mis up` and the setup skills. Then stand up EPC: the private `embankmentjc/www-dev` (created by the EPC session on 2026-12-05, holding the public repo's four branches at the same commits), wired to Workers Builds per question 9's answer, and `embankmentjc/www` mirroring `main`. Then HCCS.
+6. Approve → squash merge → push `main` to the public repo, which deploys production; importing public PRs.
+7. `mis init` / `mis up` and the setup skills. Then stand up EPC: the private `embankmentjc/www-dev` (created by the EPC session on 2026-12-05, holding the public repo's four branches at the same commits), with a preview-only Worker building its branches, while production keeps building from `embankmentjc/www`, which mirrors `main`. Then HCCS.
 8. Session browsing and publishing; staged reviews; the usage view.
 9. Direct text edits.
 
@@ -340,7 +339,6 @@ Loom (`marin-community/loom`) is OA's session orchestrator for coding agents, li
 6. **Model routing: AI Gateway (recommended) or OpenRouter.** The EPC session's research favors AI Gateway in each org's account (see Model access); Ryan hasn't decided.
 7. **Loom's license**, before copying any of its code (see Prior art: Loom).
 8. **The pseudonymous commit address**: which domain, and whether it should be stable across an org's sites.
-9. **Deploy from the private or the public repo** (A or B under Publishing). Ryan is deciding for EPC; the answer sets make-it-so's default.
 
 [Containers pricing]: https://developers.cloudflare.com/containers/pricing/
 [Sandbox lifetime]: https://developers.cloudflare.com/sandbox/concepts/lifetime/
