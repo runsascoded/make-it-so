@@ -41,7 +41,7 @@ Nothing combines editors without GitHub accounts, an existing custom codebase, a
 5. **Proposals sync both ways with PRs.** Each proposal is backed by a PR in the private repo. Agent changes are pushed to it; a developer's commits and comments on it show up in the proposal.
 6. **Setup is IaC plus agent skills.** Scripts and APIs where they exist; Claude Code skills that drive the browser for console-only steps.
 7. **make-it-so owns {user}×{agent} access.** Per-user metering, rate limits and budgets, enforced before each model call, with its own usage view. A core value-add, not something to approximate with per-user API keys (see Model access).
-8. **Agents run in Cloudflare Sandbox.** Session transcripts never go into GitHub Actions logs; Actions is used, if at all, only on private repos.
+8. **Agents run in the org's Cloudflare account** (Ryan: "Cloudflare Sandbox"; the mechanism is a Containers container per session, see Runner). Session transcripts never go into GitHub Actions logs; Actions is used, if at all, only on private repos.
 9. **The primary UX is a chat on the live site**, for signed-in editors, with an element picker and a live preview: the site's dev server in the sandbox, hot-reloading as the agent edits. The live preview is in v0 (see Editing).
 10. **Sessions are first-class**: every session is logged and browsable, linked to its PRs, commits and previews, and private until published.
 11. **The agent builds and runs the site's tests** in the sandbox before proposing. (The EPC session's recommendation; Ryan was undecided.)
@@ -89,24 +89,32 @@ A session is the record of who asked for what, and what the agent did about it.
 
 ### Runner
 
-Each session gets a Cloudflare Sandbox (Containers) in the org's account, started by the controller:
+Everything runs in the org's Cloudflare account and scales to zero. The EPC session researched this on 2026-12-05 (sources below):
 
-- A checkout of the proposal branch (or of `main` at a pinned SHA, for a new proposal), with read-only Git credentials.
-- The agent behind an ACP adapter (Agent Client Protocol, as Loom uses), so Claude Code, Codex or another ACP agent can stand in; the session's journal is built from its events.
+- **One Durable Object per session**, built on the Agents SDK. It holds the widget's WebSocket (hibernating when idle) and the chat journal in its SQLite.
+- **One container per session**, started from that Durable Object via `ctx.container` (`standard-2`). The image has node, pnpm, git and the agent harness. Use `ctx.container`, not the legacy `Container` / `Sandbox` classes (Sandbox SDK 0.x, `exposePort`), which only get updates through 2026-12-31.
+- **Keepalive.** A process inside the container doesn't keep it alive; Durable Object activity or alarms do, with an inactivity timeout of up to 6 hours. Idle sessions stop and resume from the branch and the journal (Loom's suspend/wake).
+- **Snapshots.** After `pnpm install`, snapshot the workspace, keyed on the lockfile hash, so later sessions skip the install. Snapshots are root filesystem only, expire after 30 days, max 20 GB, free during the beta.
+- A checkout of the proposal branch (or of `main` at a pinned SHA, for a new proposal), read-only.
+- **The harness is pluggable.** v0 is Claude Code (Claude only; works through AI Gateway via `ANTHROPIC_BASE_URL`). OpenCode (MIT, model-agnostic) is the route to other and cheaper models; the Agents SDK has an `OpenCodeHarness` that runs its loop in the Durable Object, with its shell and file tools wired to the container. ACP (as Loom uses) is the other candidate interface between session and harness. Either way the session's journal is built from the harness's events.
 - Agent configuration (system prompt, tool permissions) comes from the site's make-it-so profile and the base branch's trusted checkout, never from the proposal branch.
 - The site's dev server for the live preview, and its build and tests, run before a patch is proposed.
-- **Nothing worth stealing.** The agent has a shell, so assume anything in the sandbox can leak: no GitHub write credential, no production secrets, and no Anthropic key. Model calls go through the controller (`ANTHROPIC_BASE_URL` pointed at it, with a short-lived per-session token), which is where per-user limits are enforced. Egress is limited to the package registry and the controller where the platform allows it.
-- Idle sandboxes stop and resume from the branch and the journal (Loom's suspend/wake).
+- **Nothing worth stealing.** The agent has a shell, so assume anything in the container can leak: no GitHub credential, no production secrets, no model key. Both stay in the Worker's `Outbound` egress entrypoint, which injects them on the container's outbound requests (to AI Gateway, and read-only Git), and is where per-user limits are enforced. Cloudflare's "Build a coding agent runner" tutorial does this with Claude Code via AI Gateway, though without event streaming.
 - Output is a patch; the controller judges and commits it.
+- Cost: Workers Paid includes 25 GiB-hours of memory, 375 vCPU-minutes and 200 GB-hours of disk a month; about 20 session-hours a month adds roughly $1–2. Tokens dominate.
 
 Not taken:
 
 - **GitHub Actions.** Logs on public repos are public. On private repos it works, but each run costs minutes, takes 30–60s to start, and keeps no session between turns, which a chat needs. EPC's three-job workflow stays as a reference.
-- **Anthropic Managed Agents.** Not self-hosted; session data would live at Anthropic.
+- **Claude Managed Agents**, the managed fallback if self-hosting the runner proves too costly to operate: $0.08 per running session-hour plus tokens, Claude only, transcripts stored at Anthropic (zero data retention doesn't cover them), and no documented inbound ports, so no live preview. An alpha `cloudflare/claude-managed-agents` template runs its tools in your own container.
+- **E2B, Daytona, Modal, Vercel Sandbox**: hosted sandboxes; the agent loop would still be ours, and they're outside the org's Cloudflare account.
+- **VibeSDK**: not reusable beyond its wildcard-preview setup.
+
+Sources: [Containers pricing], [Sandbox lifetime], [Sandbox previews], [coding agent runner], [coding agents], [OpenCode harness], [faster agent sandboxes], [Managed Agents environments], [Claude Code LLM gateway].
 
 ### Previews
 
-- **Session previews**: the sandbox's dev server, live while the session is, served through the controller behind sign-in.
+- **Session previews**: the container's dev server, live while the session is, at `<session>.<preview-domain>`. Each org gets a cheap separate preview domain: path-based `workers.dev/previews/<name>/` breaks absolute URLs, per-session hostnames need a wildcard route on a zone, Universal SSL covers only one subdomain level, and a separate domain keeps preview code away from the production domain's cookies. Previews sign in through an `@open-athena/auth` preview client, whose one-label wildcard callback fits exactly. A session ends by pushing its branch, which the site's build turns into the durable proposal preview.
 - **Proposal previews**: the site's own branch build of the PR, durable. Agent-authored PRs on a private repo don't need `prvw`'s untrusted-PR gate (`pull_request_target`, `/preview <sha>` approvals), because the PR author is the pipeline itself.
   - Workers Builds builds non-production branches and gives a preview URL (what EPC uses today), or Worker Previews (`wrangler preview`, Wrangler ≥ 4.135, 2026-09), which don't inherit production settings.
   - Pages projects: branch `pr-N` hosts.
@@ -178,17 +186,23 @@ Either way:
 
 ## Model access and cost
 
-make-it-so meters and limits model use per user, because Anthropic's controls are per workspace.
+make-it-so meters and limits model use per user, because Anthropic's controls are per workspace. It does so with Cloudflare AI Gateway in each org's account plus its own rate limits, rather than homegrown metering alone (EPC session research, 2026-12-05).
 
-- **What Anthropic offers** (checked 2026-12-05):
+- **What Anthropic offers:**
   - The Console and the Usage & Cost API break usage down by key (`group_by[]=api_key_id`) and by workspace.
-  - Rate and spend limits are per workspace, not per key. Rate limits can only be set in the Console (the Rate Limits API is read-only); spend limits via the Admin API (needs an Admin key).
-  - Keys can only be created in the Console; no Admin API create endpoint was found.
-- **So per-user limits live in make-it-so.** Every model call goes through the controller, which checks the user's rate limit and budget (a Durable Object per user, or D1) before forwarding with the deployment's key, and records the response's token usage against user, session and site. A usage view per site and per user is part of the product; Loom's per-session cost and context meter in the composer is a good model for the per-session part.
-- **Per-user keys are optional**, only for per-user graphs in the Console; nothing depends on them.
-- Per org: an Anthropic Console organization on API billing, one workspace per deployment, with a workspace spend limit as a backstop.
+  - Rate and spend limits are per workspace, not per key. Workspace rate limits can be set by API (`POST …/workspaces/{id}/rate_limits/{id}`, applied in about an hour); spend limits by API are Claude Enterprise only.
+  - Keys can only be created in the Console.
+- **AI Gateway, per org.** Model calls leave the container through the Worker's `Outbound` entrypoint to the org's gateway, with `cf-aig-metadata` set to the signed-in member's id.
+  - Gateway Policies give per-user dollar caps (hourly to monthly), keyed `user:{metadata.user_id}`, settable by API, up to 100 per gateway; per-user usage via `GET …/policies/{id}/usage`, and logs filter by metadata.
+  - The core gateway is free. The provider key is stored in it (BYOK), or the org pays through Cloudflare Unified Billing (5% on credits). It covers multiple providers, which is the route to other models.
+- **What make-it-so still enforces.** Policies cap only dollars, take up to 15 minutes to propagate and fail open, and the gateway's own rate limits are gateway-wide. So make-it-so keeps a Workers Rate Limiting binding keyed on the member, plus a Durable Object or D1 counter for daily tokens or turns, and records each run's usage against member, session and site for its own usage view (Loom's per-session cost and context meter is the model for the per-session part).
+- **Alternative: OpenRouter**, with a key per member created by API (`limit` plus `limit_reset`), 5.5% card fee. **Avoid**: LiteLLM (needs a server and Postgres; compromised twice in 2026), Portkey (governance features are paid; now Palo Alto Networks), Helicone (maintenance mode since Mintlify bought it).
+- **Per-user Anthropic keys are optional**, only for per-user graphs in the Console; nothing depends on them.
+- Per org: an Anthropic Console organization on API billing (or Unified Billing), one workspace per deployment, with workspace limits as a backstop.
+
+Sources: [AI Gateway policies], [custom metadata], [AI Gateway rate limiting], [Unified Billing], [Workers rate limiting], [OpenRouter provisioning keys], [Rate Limits API], [Spend limits API], [Admin API].
 - Never a Claude subscription token: subscriptions are per-person; other people's runs go on API billing.
-- Fixed costs per org: Workers Paid ($5/month). Sandbox (Containers) time is billed beyond what Workers Paid includes; at this scale it should be small. Everything else (Workers, Durable Objects, D1, R2, Resend's free tier, GitHub's free plan) fits free tiers; model tokens scale with edits.
+- Fixed costs per org: Workers Paid ($5/month) and a cheap preview domain. Containers time beyond Workers Paid's allowance is about $1–2 per 20 session-hours. Everything else (Workers, Durable Objects, D1, R2, AI Gateway, Resend's free tier, GitHub's free plan) fits free tiers; model tokens scale with edits.
 
 ## Operating
 
@@ -201,7 +215,9 @@ make-it-so is deployed and operated, not just installed. The org's config repo p
 
 | Step | How |
 |---|---|
-| Cloudflare: Worker, Durable Objects, D1, R2, Sandbox, migrations, secrets | `wrangler`, from `mis up` |
+| Cloudflare: Worker, Durable Objects, D1, R2, container image, rate limit bindings, migrations, secrets | `wrangler`, from `mis up` |
+| AI Gateway, its provider key (BYOK) and per-member Policies | Cloudflare API, from `mis up` (and on allowlist changes) |
+| Preview domain: registration, zone, wildcard route | registration in the console (skill); zone and route by API |
 | Cloudflare API token (bootstrap) | console; skill tees it up for the user to click Create |
 | GitHub App | the App Manifest flow (one confirm click; Loom's `loom setup github-app` is the reference), then install on the org's repos |
 | Private and public repos, `main` ruleset (PR + approval check) | `gh` API, from `mis up` |
@@ -218,7 +234,7 @@ Loom (`marin-community/loom`) is OA's session orchestrator for coding agents, li
 **Adopt (use as is):**
 
 - **ACP** as the agent protocol, so the agent is swappable (Claude Code, Codex, Gemini via Antigravity) and its event stream is a standard one.
-- **Loom itself only where an org already runs it.** For OA's own sites, a Loom runner could stand in for Sandbox through the same API Marina's panel uses (launch, prompt, stream, interrupt). Keep the runner interface narrow enough for that adapter, but not in v0.
+- **Loom itself only where an org already runs it.** For OA's own sites, a Loom runner could stand in for the container runner through the same API Marina's panel uses (launch, prompt, stream, interrupt). Keep the runner interface narrow enough for that adapter, but not in v0.
 
 **Copy (contracts and designs; code where the license allows):**
 
@@ -276,7 +292,7 @@ Loom (`marin-community/loom`) is OA's session orchestrator for coding agents, li
 ## First slices
 
 1. Controller skeleton: `@open-athena/auth` sign-in (bundled, with email codes; or as a client of an existing login host), allowlist with per-site scopes, site config, D1 schema (sessions, chat journal, proposals, events, usage; ported from EPC where it applies).
-2. Sandbox runner and model proxy: start a sandbox on a branch, run the agent over ACP with the site's profile, meter and limit per user, build and test, return a patch; controller-side allowlist check.
+2. Runner: the session Durable Object starts a container on a branch and runs the harness (Claude Code) with the site's profile; model calls through the `Outbound` entrypoint to AI Gateway with the member's metadata and rate limits; build and test; return a patch; controller-side allowlist check.
 3. Chat, the session Durable Object, and the live preview from the sandbox's hot-reloading dev server: on a controller page first, then the widget on the live site (from Marina's `AgentPanel`); element picker.
 4. GitHub App and PR sync: create and update the proposal's PR; commit patches authored by the member; the status comment; approval check runs; webhooks into proposal events; GitHub account linking.
 5. Proposal previews: EPC's Workers Builds branch previews, gated by sign-in through the broker; the Worker preview host gap resolved upstream.
@@ -288,10 +304,29 @@ Loom (`marin-community/loom`) is OA's session orchestrator for coding agents, li
 ## Open questions
 
 1. **How the chat reaches the live site.** Marina's `AgentPanel` answers most of it: the widget calls the controller with credentialed CORS. Cookies only work for that when the controller is on the site's own registrable domain (`login.` or `mis.<org-domain>` for a site on `<org-domain>`). A site on another domain needs a token handoff or an editor page on the controller that frames the site.
-2. **Dev servers for Worker sites in the sandbox.** EPC's dev setup is Vite plus `wrangler dev`. Check that it runs in Sandbox without production bindings, and that it starts and hot-reloads fast enough. One container image per site or per org?
-3. **Session lifetime and cost.** How long a sandbox stays warm after the last message, and whether waking resumes from a snapshot or a fresh checkout plus the journal.
+2. **Dev servers for Worker sites in the sandbox.** EPC's dev setup is Vite plus `wrangler dev`. Check that it runs in a container without production bindings, and that it starts and hot-reloads fast enough. One container image per site or per org?
+3. **Session lifetime and cost.** How long a container stays warm after the last message (up to 6 hours), and whether waking restores a workspace snapshot or does a fresh checkout plus the journal.
 4. **Clarifying questions when the editor has left**: in the chat only, or also by email?
 5. **Draft visibility**: who sees a session before it's published (the editor and publishers, or every editor of the site)?
-6. **Model routing**: make-it-so's own proxy in the controller, or a gateway (Cloudflare AI Gateway, OpenRouter, LiteLLM, Portkey) behind make-it-so's limits? Gateways would also bring other models and providers. The EPC session is researching gateways and serverless agent runtimes (Sandbox + Agents SDK, Managed Agents, E2B, Daytona, Modal, Vercel Sandbox); fold its findings in here.
+6. **Model routing: AI Gateway (recommended) or OpenRouter.** The EPC session's research favors AI Gateway in each org's account (see Model access); Ryan hasn't decided.
 7. **Loom's license**, before copying any of its code (see Prior art: Loom).
 8. **The pseudonymous commit address**: which domain, and whether it should be stable across an org's sites.
+
+[Containers pricing]: https://developers.cloudflare.com/containers/pricing/
+[Sandbox lifetime]: https://developers.cloudflare.com/sandbox/concepts/lifetime/
+[Sandbox previews]: https://developers.cloudflare.com/sandbox/previews/
+[coding agent runner]: https://developers.cloudflare.com/sandbox/get-started/build-a-coding-agent-runner/
+[coding agents]: https://developers.cloudflare.com/sandbox/coding-agents/
+[OpenCode harness]: https://developers.cloudflare.com/agents/harnesses/opencode/
+[faster agent sandboxes]: https://blog.cloudflare.com/faster-agent-sandboxes/
+[Managed Agents environments]: https://platform.claude.com/docs/en/managed-agents/environments
+[Claude Code LLM gateway]: https://code.claude.com/docs/en/llm-gateway
+[AI Gateway policies]: https://developers.cloudflare.com/ai-gateway/features/policies/
+[custom metadata]: https://developers.cloudflare.com/ai-gateway/observability/custom-metadata/
+[AI Gateway rate limiting]: https://developers.cloudflare.com/ai-gateway/features/rate-limiting/
+[Unified Billing]: https://developers.cloudflare.com/ai-gateway/features/unified-billing/
+[Workers rate limiting]: https://developers.cloudflare.com/workers/runtime-apis/bindings/rate-limit/
+[OpenRouter provisioning keys]: https://openrouter.ai/docs/features/provisioning-api-keys
+[Rate Limits API]: https://platform.claude.com/docs/en/manage-claude/rate-limits-api
+[Spend limits API]: https://platform.claude.com/docs/en/manage-claude/spend-limits-api
+[Admin API]: https://platform.claude.com/docs/en/manage-claude/admin-api
