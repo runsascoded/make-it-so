@@ -1,6 +1,6 @@
 # make-it-so: agent-editable sites, self-hosted per org
 
-Status: design, 2026-12-05, revised twice the same day: after Ryan's review, then with his follow-up decisions and a review of Loom. Nothing built. No GitHub repo yet (`runsascoded/make-it-so` and `make-it-so` on npm are free); Ryan hasn't okayed creating repos. "mis" is the short name, and the CLI's alias.
+Status: design, 2026-12-05, revised the same day after Ryan's review, his follow-up decisions, a review of Loom, the EPC session's runner research, and its answers on GitHub accounts, mirroring and hostnames. Nothing built. No GitHub repo yet (`runsascoded/make-it-so` and `make-it-so` on npm are free); Ryan hasn't okayed creating repos. "mis" is the short name, and the CLI's alias.
 
 Sources:
 
@@ -37,7 +37,7 @@ Nothing combines editors without GitHub accounts, an existing custom codebase, a
 1. **Repo** `runsascoded/make-it-so` (not created yet).
 2. **Per-org deployment, no shared infrastructure.** Each org has its own Cloudflare account (Workers Paid, $5/month, is assumed), Resend account, Anthropic organization, and sign-in. Nothing assumes global state shared across orgs.
 3. **Deployed and operated, from a pinned release.** An org's config repo pins a make-it-so release, the way apps pin `@open-athena/auth`. `mis init` scaffolds it, `mis up` reconciles its infrastructure, and upgrading is bumping the pin and re-running `mis up` (see Operating). make-it-so uses `@open-athena/auth` and `prvw` the same way: as a user, not a fork. Gaps found in either go upstream as specs in those repos.
-4. **A private working repo; the public repo gets what goes live.** Each site's working repo is private (`<org>/www-dev`), so iteration, discarded ideas and draft copy stay private. After each successful production deploy, the existing public repo gets one commit with the deployed tree and a rewritten message (see Publishing). Some sites stay private entirely.
+4. **A private working repo; the public repo gets what goes live.** Each site's working repo is private (`<org>/www-dev`), so iteration, discarded ideas and draft copy stay private. After each successful production deploy, the existing public repo receives `main` as deployed, with intermediate commits and request text already gone because `main` only takes clean squash merges (see Publishing). Some sites stay private entirely.
 5. **Proposals sync both ways with PRs.** Each proposal is backed by a PR in the private repo. Agent changes are pushed to it; a developer's commits and comments on it show up in the proposal.
 6. **Setup is IaC plus agent skills.** Scripts and APIs where they exist; Claude Code skills that drive the browser for console-only steps.
 7. **make-it-so owns {user}×{agent} access.** Per-user metering, rate limits and budgets, enforced before each model call, with its own usage view. A core value-add, not something to approximate with per-user API keys (see Model access).
@@ -62,10 +62,10 @@ editor signs in (oa/auth) on the live site → opens the chat, picks elements, d
   → the site's own branch build gives a durable preview URL, gated by sign-in
   → others review the preview and the session; follow-ups continue it, or start another session on the same PR
   → a publisher approves a specific head SHA (a check run the `main` ruleset requires) → merge → production deploy
-  → after a successful deploy: one commit to the public repo
+  → after a successful deploy: push `main` (same commits) to the public repo
 ```
 
-**One deployment per org, serving that org's sites.** A deployment is a small config repo holding `make-it-so.jsonc` and `wrangler.jsonc`, pinning the make-it-so version. Per site: private and public repos (or no public one), base branch, editable-path allowlist, publish exclusions, dev/build/test commands, preview method, system prompt, publishers, per-user limits. One org's people sign in once for all of its sites.
+**One deployment per org, serving that org's sites.** A deployment is a small config repo holding `make-it-so.jsonc` and `wrangler.jsonc`, pinning the make-it-so version. Per site: private and public repos (or no public one), base branch, editable-path allowlist, dev/build/test commands, preview method, system prompt, per-user limits. Who edits and publishes each site is the allowlist's job, not the config's (see Identity). One org's people sign in once for all of its sites.
 
 **The controller is a separate Worker from the site**, deployed from the make-it-so package, never from a repo an agent can edit. Otherwise an agent could change the code that authorizes its own changes. Same Cloudflare account as the site, different Worker. In orgs without a login host, it also serves the org's sign-in (see Identity).
 
@@ -112,6 +112,14 @@ Not taken:
 
 Sources: [Containers pricing], [Sandbox lifetime], [Sandbox previews], [coding agent runner], [coding agents], [OpenCode harness], [faster agent sandboxes], [Managed Agents environments], [Claude Code LLM gateway].
 
+### Hostnames
+
+Proposed by the EPC session (2026-12-05); Ryan hasn't confirmed the `dev.` part:
+
+- **`dev.<org-domain>` is the editors' entry point**: the site plus sign-in and the chat widget, pairing with the `www-dev` repo. The apex and `www` stay the plain public site. (EPC's `dev.embankment.org` is an alias for production until then.)
+- **Not staging**: no promote step between merge and live; for orgs like EPC, merged means live.
+- **Previews stay on the separate preview domain** (below), not `*.dev.<org-domain>`: Universal SSL covers one subdomain level, so two levels would need the paid Advanced Certificate Manager.
+
 ### Previews
 
 - **Session previews**: the container's dev server, live while the session is, at `<session>.<preview-domain>`. Each org gets a cheap separate preview domain: path-based `workers.dev/previews/<name>/` breaks absolute URLs, per-session hostnames need a wildcard route on a zone, Universal SSL covers only one subdomain level, and a separate domain keeps preview code away from the production domain's cookies. Previews sign in through an `@open-athena/auth` preview client, whose one-label wildcard callback fits exactly. A session ends by pushing its branch, which the site's build turns into the durable proposal preview.
@@ -136,9 +144,10 @@ What make-it-so takes from `prvw` and `@open-athena/auth`:
 
 GitHub stays a first-class place to work for the people who use it.
 
-- **Commits**: the author is the requesting member, the committer is the GitHub App, and an agent `Co-Authored-By` trailer credits the model.
+- **One GitHub App per deployment**, named for the org, with its logo, posting as `<app-slug>[bot]`. No GitHub account per member: GitHub's terms allow one free account per person or legal entity, plus one machine account used only for automation, so org-run accounts like "Maureen (make-it-so)" aren't allowed, and GitHub accounts can't be merged later. GitHub's product for org-provisioned per-person accounts is Enterprise Managed Users, which needs Enterprise Cloud; out of scope. (Ryan asked; the EPC session's research, from GitHub's Terms of Service and "Types of GitHub accounts".)
+- **Commits**: the author is the requesting member, the committer is the GitHub App, and an agent `Co-Authored-By` trailer credits the model. Members without GitHub accounts appear under their name with a pseudonymous address, so GitHub shows no avatar; make-it-so's UI shows theirs.
 - **Commit addresses**: a member's GitHub noreply address if they've linked a GitHub account (so GitHub shows their avatar and profile), otherwise an org-scoped pseudonymous address on a domain that receives no mail. Their real email only if they opt in. The same rule applies in the private repo, so a member's address doesn't change when credit reaches the public repo.
-- **Linking a GitHub account** goes through the GitHub App's own user authorization (Loom's "one registration, not two"), not a separate OAuth app. Linked members are @-mentioned and get review requests, and their PR comments sync back into the proposal, so they can work on the PR directly.
+- **Linking a GitHub account** goes through the GitHub App's own user authorization (Loom's "one registration, not two"), not a separate OAuth app. The App then acts on the member's behalf with a user access token, so GitHub shows their avatar with the App's badge. Linked members are @-mentioned and get review requests, and their PR comments sync back into the proposal, so they can work on the PR directly.
 - **The PR stays tidy**:
   - an agent-written description, attributed to the requester and kept current (Loom's session doc)
   - one status comment the App edits in place (Loom's status card)
@@ -148,20 +157,20 @@ GitHub stays a first-class place to work for the people who use it.
 
 ### Publishing
 
-The private repo is where work happens; the public repo receives what goes live.
+The private repo is where work happens; the public repo mirrors `main` as it goes live. (The EPC session's simplification of 2026-12-05, replacing a one-commit-per-deploy rewrite; Ryan hasn't confirmed it. It answers his "stripped of intermediate commits, messages reworked" at merge time instead of at publish time.)
 
-- After each successful production deploy, make-it-so writes one commit to the public repo: the deployed tree minus the site's publish exclusions (e.g. `specs/`), with a message make-it-so writes (the proposals included and their summaries; no request text). Its parent is the previous public commit, so the public history is one commit per deploy.
-- Credit: `Co-Authored-By` trailers for the members whose changes it includes, by the address rule above.
-- Invariant, checked on every publish: the public tree equals the private `main` tree at the deployed SHA, minus exclusions. A trailer records that SHA, linking the two histories.
-- Never proposal branches or intermediate commits. A public push can't be undone, so exclusions and message rules are tested.
-- Existing public repos (EPC's `embankmentjc/www`) keep their history and continue from it; the private repo starts as a copy of that history.
+- `main` only advances by squash merges (ruleset: PRs required, squash only), each with a message make-it-so writes at merge time: the proposal's title and summary, its author, and `Co-Authored-By` trailers for the agent and for other members who worked on it, by the address rule above. Never request text.
+- After each successful production deploy, make-it-so pushes `main` at the deployed SHA to the public repo: the same commits and SHAs, fast-forward only. Nothing is rewritten at publish time, so the publish step is a push, and a public SHA is the deployed private SHA.
+- **Consequence: everything on `main` is public.** Material that must stay private (internal specs, notes) can't live on `main`; it stays on branches, in PRs, or in another repo. The per-site publish exclusions the earlier design had are gone.
+- Never proposal branches. A public push can't be undone, so the merge-message rules are tested, and the push refuses anything but a fast-forward.
+- Existing public repos (EPC's `embankmentjc/www`) keep their history: the private repo starts as a copy of it, so the SHAs already match and the public history continues unbroken. Until slice 6, EPC's publishing is the EPC session pushing `main` to `www` after deploys.
 - PRs opened on the public repo are imported into the private repo as proposals, crediting their authors; the public PR is closed with a link once the change is published.
 
 ## Trust
 
 Carried over from EPC's prototype, which the HCCS survey reviewed, and adjusted for an agent with a shell:
 
-- `main` requires a PR (repository ruleset) and make-it-so's approval check; only a publisher can approve.
+- `main` requires a PR (repository ruleset, squash merges only) and make-it-so's approval check; only a publisher can approve.
 - Nothing holding a write credential runs code the agent wrote. The sandbox returns a patch; the controller applies it to the index only and judges it against the site's allowlist from a trusted checkout of `main` (`check-paths.mjs`, with exact tests).
 - The agent may run anything inside its sandbox (build, tests, dev server), and the sandbox holds nothing worth stealing (see Runner).
 - The patch is the boundary. Default allowlist (EPC's): page/component sources, styles, images and PDFs; never server code, build config, workflows, package manifests, routes, `_headers`/`_redirects`, SVG or HTML under `public/`, agent configuration, symlinks or executables. A broader request goes to a developer.
@@ -303,7 +312,7 @@ Loom (`marin-community/loom`) is OA's session orchestrator for coding agents, li
 
 ## Open questions
 
-1. **How the chat reaches the live site.** Marina's `AgentPanel` answers most of it: the widget calls the controller with credentialed CORS. Cookies only work for that when the controller is on the site's own registrable domain (`login.` or `mis.<org-domain>` for a site on `<org-domain>`). A site on another domain needs a token handoff or an editor page on the controller that frames the site.
+1. **How the chat reaches the live site.** Marina's `AgentPanel` answers most of it: the widget calls the controller with credentialed CORS. Cookies only work for that when the controller is on the site's own registrable domain (`login.` or `mis.<org-domain>` for a site on `<org-domain>`). A site on another domain needs a token handoff or an editor page on the controller that frames the site. With `dev.<org-domain>` (see Hostnames), a route can send `dev.<org-domain>/mis/*` to the controller Worker and the rest to the site, so the widget calls it same-origin, with no CORS at all.
 2. **Dev servers for Worker sites in the sandbox.** EPC's dev setup is Vite plus `wrangler dev`. Check that it runs in a container without production bindings, and that it starts and hot-reloads fast enough. One container image per site or per org?
 3. **Session lifetime and cost.** How long a container stays warm after the last message (up to 6 hours), and whether waking restores a workspace snapshot or does a fresh checkout plus the journal.
 4. **Clarifying questions when the editor has left**: in the chat only, or also by email?
