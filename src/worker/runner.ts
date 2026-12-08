@@ -54,8 +54,8 @@ const IDLE_MS = 30 * 60_000
 const READY_TRIES = 60
 /** A sandbox that keeps stopping isn't restarted forever. */
 const MAX_RESTARTS = 5
-/** True once the entrypoint has installed the interception CA (or there is none to install). */
-const READY = 'test -f /usr/local/share/ca-certificates/cloudflare-containers-ca.crt || test ! -f /etc/cloudflare/certs/cloudflare-containers-ca.crt'
+/** True once the entrypoint has added the interception CA to the system bundle (or found none to add). */
+const READY = 'test -f /run/mis-ready'
 
 type OutboundStub = (o: { props: OutboundProps }) => Fetcher
 
