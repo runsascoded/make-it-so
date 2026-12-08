@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import type { Block, Members, Meta, Proposal, ProposalEvent, Session, SiteSummary } from '../types'
+import type { Block, Members, Meta, Proposal, ProposalEvent, Session, SessionUsage, SiteSummary } from '../types'
 import type { Attachment } from '../uploads'
 
 export class ApiError extends Error {
@@ -59,6 +59,7 @@ export interface SessionDetail {
   proposal: Proposal
   journal: Block[]
   events: ProposalEvent[]
+  usage: SessionUsage
 }
 
 const sessionUrl = (site: string, id: string) => `/api/sites/${encodeURIComponent(site)}/sessions/${encodeURIComponent(id)}`

@@ -139,13 +139,14 @@ async function route(req: Request, env: Env, config: MisConfig, gate: Gate, url:
   if (m[3] && !m[4] && method === 'GET') {
     const session = await db.getSession(decodeURIComponent(m[3]), site, viewer)
     if (!session) return json({ error: 'not found' }, 404)
-    const [proposal, journal, events] = await Promise.all([
+    const [proposal, journal, events, usage] = await Promise.all([
       // Visible whenever its session is
       db.getProposal(session.proposalId, site, viewer),
       db.journal(session.id),
       db.events(session.proposalId),
+      db.sessionUsage(session.id),
     ])
-    return json({ site: summary, session, proposal, journal, events })
+    return json({ site: summary, session, proposal, journal, events, usage })
   }
 
   return json({ error: 'not found' }, 404)

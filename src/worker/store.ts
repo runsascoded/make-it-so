@@ -1,6 +1,6 @@
 /** make-it-so's D1 tables (`migrations/`): proposals, sessions, the chat journal, proposal events, usage. */
 import { branchFor, newId } from '../ids'
-import type { Block, Lifecycle, Proposal, ProposalEvent, ProposalStatus, Session } from '../types'
+import type { Block, Lifecycle, Proposal, ProposalEvent, ProposalStatus, Session, SessionUsage } from '../types'
 import type { Draft } from '../runner/events'
 import type { Attachment } from '../uploads'
 import type { Usage } from '../usage'
@@ -447,6 +447,14 @@ export function store(db: D1Database, ids: () => string = newId) {
         .prepare('INSERT INTO proposal_events (proposal_id, session_id, created_at, actor, kind, detail) VALUES (?, ?, ?, ?, ?, ?)')
         .bind(proposalId, sessionId, now(), actor, kind, detail === undefined ? null : JSON.stringify(detail))
         .run()
+    },
+
+    async sessionUsage(sessionId: string): Promise<SessionUsage> {
+      const row = await db
+        .prepare('SELECT COUNT(*) AS calls, COALESCE(SUM(cost_microusd), 0) AS cost FROM usage WHERE session_id = ?')
+        .bind(sessionId)
+        .first<{ calls: number; cost: number }>()
+      return { calls: row?.calls ?? 0, costMicroUsd: row?.cost ?? 0 }
     },
 
     /** A member's estimated model spend on a site since `since`, in millionths of a dollar. */

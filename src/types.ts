@@ -44,6 +44,13 @@ export interface Block {
   createdAt: number
 }
 
+/** A session's model use so far, as make-it-so's outbound proxy metered it. */
+export interface SessionUsage {
+  calls: number
+  /** make-it-so's estimate, in millionths of a dollar; unpriced models count as nothing. */
+  costMicroUsd: number
+}
+
 export interface ProposalEvent {
   kind: string
   actor: string | null

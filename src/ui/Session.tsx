@@ -6,7 +6,7 @@ import { ApiError, useRunSession, useSendMessage, useSession } from './api'
 import { AttachButton, AttachmentList, PendingAttachments, useAttachments } from './Attach'
 import { NotFound } from './App'
 import { Link, sitePath } from './router'
-import { When } from './Tip'
+import { Tip, When } from './Tip'
 
 /** History lines for `proposal_events.kind`; later slices add PRs, approvals, merges and publishing. */
 const EVENT_LABEL: Record<string, string> = {
@@ -142,7 +142,7 @@ export function SessionPage({ site, id, me }: { site: string; id: string; me: st
   const detail = useSession(site, id)
   if (detail.error) return detail.error instanceof ApiError && detail.error.status === 404 ? <NotFound /> : <p className="error">{detail.error.message}</p>
   if (!detail.data) return null
-  const { site: s, session, proposal, journal, events } = detail.data
+  const { site: s, session, proposal, journal, events, usage } = detail.data
   const mine = session.createdBy === me
   const pr = prOf(events)
   return (
@@ -156,6 +156,11 @@ export function SessionPage({ site, id, me }: { site: string; id: string; me: st
         <span className={`chip ${session.lifecycle}`}>{session.lifecycle}</span>
         {session.attention !== 'ok' && <span className={`chip ${session.attention}`}>{session.attention}</span>}
         {session.visibility === 'draft' && <span className="chip private">private</span>}
+        {usage.calls > 0 && (
+          <>
+            {' '}· Model use: <Tip content={`${usage.calls} model call${usage.calls === 1 ? '' : 's'}, as make-it-so metered them`}>${(usage.costMicroUsd / 1e6).toFixed(2)}</Tip>
+          </>
+        )}
       </p>
       <p className="muted">
         Proposal <strong>{proposal.title ?? proposal.id}</strong> on <code>{proposal.branch}</code> ·{' '}
