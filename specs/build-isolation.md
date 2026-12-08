@@ -53,7 +53,7 @@ So the boundary is the same one the sandbox already uses: proposal code runs onl
 3. **Per-Worker tokens for the deploy jobs.** These limit the damage if a deploy job itself goes wrong; they aren't the boundary, since bindings are unchecked.
    - Account-owned tokens, separate for preview and production deploys. Each lives in a GitHub environment restricted to its workflow.
    - Preview: Editor on `<site>-preview` only, with no Zone permissions, since it has `routes: []`.
-   - Production: Editor on `<site>`, plus Zone > Workers Routes > Write on its zone, needed only when its routes or custom domains change.
+   - Production: Editor on `<site>`. Deploy with `wrangler versions upload` + `wrangler versions deploy`, which leave routes and custom domains alone, so the token needs no Zone permissions. Routes and custom domains change by hand (`wrangler triggers deploy`) with a broader credential.
    - **Creating a Worker needs product-level Admin.** Per-Worker roles can't be granted on a Worker that doesn't exist yet. So `mis up`, with an admin credential, creates both Workers once, then mints the per-Worker tokens.
    - **"Custom Domains do not currently support per-Worker roles"** (planned). Until they do, attaching a custom domain needs the broader credential, once, at setup or cutover.
 
@@ -78,7 +78,8 @@ It can't be the boundary:
 ## Implementation Notes
 
 - **Working references in the same shape:**
-  - HCCS's link-tree repo (`~/c/hccs/hccs.dev`, `.github/workflows/org-preview.yml`), in the HCCS account:
+  - HCCS's site (`hudcostreets/www`, `.github/workflows/`), since 2026-12-08: requirement 1 for both Workers, plus `scripts/check-deploy.mjs` and its tests. Details below.
+  - HCCS's earlier `org-preview` workflow (`~/c/hccs/hccs.dev` at `4686cc6`, since removed), for Pages:
     - `pull_request_target` gate, then a credential-free build job;
     - a deploy job in GitHub environment `org-preview`, holding an account-owned token (Pages Edit only);
     - before uploading, it checks the PR head SHA is unchanged and validates the static artifact.
@@ -86,7 +87,12 @@ It can't be the boundary:
     - a credential-free build job;
     - the deploy runs from trusted `main` to a per-PR Worker, which is deleted when the PR closes.
 - **EPC is the reference site.** Its preview builds are currently preview versions of the production Worker, built by Workers Builds. Requirement 1 moves both its preview and production deploys to split jobs. Confirm with the EPC session what its build executes.
-- **HCCS** (`~/c/hccs/www`) has no CI deploys yet, so it can start with requirement 1. Until then, production deploys are manual `wrangler deploy` runs from a developer's machine, each approved by Ryan (`specs/hccs-site.md`).
+- **HCCS** (`~/c/hccs/www`) implements requirement 1 (2026-12-08). What it found:
+  - The config check resolves the trusted `wrangler.jsonc` with Wrangler's own `unstable_readConfig({ config, env })`, so environment inheritance follows Wrangler's rules. It compares name, `main`, routes, assets, compatibility settings, observability, `preview_urls` and vars. It ignores a fixed list of build-metadata keys (`configPath`, `userConfigPath`, `topLevelName`, `definedEnvironments`, `targetEnvironment`, `dev`, …), and requires every other key to be empty. So a binding type added in a later Wrangler is refused until someone allows it.
+  - Deploy jobs also replace the build's `_headers` and `_redirects` with the trusted checkout's, since build-time code can write them.
+  - A preview deploy validates against `main`'s `wrangler.jsonc`, so a branch that changes it gets no preview until merged.
+  - GitHub Free has no environments for private repos. On `www-dev` the preview token is a repository secret, readable by any workflow on any branch; only developers can add workflows, since the floor refuses `.github/`. GitHub's nonprofit offer (free Team plan) would allow environments restricted to `main`.
+  - Both repos carry all three workflows, so each job checks `github.repository`.
 - Record the check of Cloudflare's docs when this is implemented. Two changes would matter:
   - If Workers Builds accepts account-owned (scopable) tokens, it still isn't enough while bindings are unchecked.
   - If Cloudflare starts checking bindings against the token, a per-Worker token alone would separate previews, and Workers Builds could do preview builds.
