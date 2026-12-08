@@ -1,0 +1,29 @@
+# The sandbox's global excludes (`core.excludesFile`): generated output and caches, which sites' own `.gitignore`s
+# often leave to their developers' global excludes. Without these, `git add --all` when collecting a turn's work
+# would stage `node_modules/` and build output, and the change set would be refused. Tracked files under these
+# names still show their changes.
+node_modules/
+dist/
+build/
+out/
+out-cf/
+.vite/
+.wrangler/
+.cache/
+.turbo/
+.next/
+.svelte-kit/
+.astro/
+coverage/
+playwright-report/
+test-results/
+tmp/
+.tmp/
+*.tsbuildinfo
+*.log
+.DS_Store
+.pnpm-store/
+.npm/
+__pycache__/
+.venv/
+.pytest_cache/

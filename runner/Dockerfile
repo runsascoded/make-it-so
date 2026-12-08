@@ -15,6 +15,10 @@ RUN useradd --create-home --shell /bin/bash agent \
  && mkdir -p /home/agent/.mis \
  && chown -R agent:agent /home/agent
 
+# Sites' own `.gitignore`s often leave generated output to developers' global excludes.
+COPY gitignore /etc/mis/gitignore
+RUN git config --system core.excludesFile /etc/mis/gitignore
+
 COPY entrypoint.sh /usr/local/bin/mis-entrypoint
 COPY mis-turn.sh /usr/local/bin/mis-turn
 RUN chmod 755 /usr/local/bin/mis-entrypoint /usr/local/bin/mis-turn
