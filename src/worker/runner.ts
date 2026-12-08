@@ -58,7 +58,10 @@ export function runnerClass(config: MisConfig) {
       if (existing?.phase === 'failed') return 'failed'
       if (existing) {
         // While a turn runs, its own polling alarm is due within a second anyway.
-        if (existing.phase === 'ready') await this.ctx.storage.setAlarm(Date.now())
+        if (existing.phase === 'ready') {
+          await store(this.env.DB).updateSession(init.session, { attention: 'ok', attentionMessage: 'Starting on your message' })
+          await this.ctx.storage.setAlarm(Date.now())
+        }
         return 'running'
       }
       const s: State = { init, claudeSession: crypto.randomUUID(), phase: 'starting', baseSha: null, turnsRun: 0, active: null }

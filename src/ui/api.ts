@@ -50,9 +50,11 @@ export const useSession = (site: string, id: string) =>
     queryKey: ['session', site, id],
     queryFn: () => call<SessionDetail>(sessionUrl(site, id)),
     // Follow the agent while it works; a session waiting on its member changes only when they act.
+    // Fast while the agent works; slower while it waits, so a turn started from elsewhere still shows up.
     refetchInterval: q => {
       const s = q.state.data?.session
-      return s?.lifecycle === 'running' && s.attention === 'ok' ? 2_000 : false
+      if (s?.lifecycle !== 'running') return false
+      return s.attention === 'ok' ? 2_000 : 10_000
     },
   })
 

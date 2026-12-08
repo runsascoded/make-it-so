@@ -6,6 +6,7 @@
 import { isEmailish } from '@open-athena/auth'
 import { d1Allowlist } from '@open-athena/auth/d1'
 import type { MisConfig } from '../config'
+import { subjectOf } from '../github'
 import { invalidScopes, isAdmin, roleFor } from '../scopes'
 import type { Members, Meta, SiteSummary } from '../types'
 import { devSignInEnabled, mailer } from './auth'
@@ -74,8 +75,9 @@ async function route(req: Request, env: Env, config: MisConfig, gate: Gate, url:
 
   if (m[2] && !m[3] && method === 'POST') {
     const body = await jsonBody(req)
-    const title = optString(body, 'title', MAX_TITLE)
     const prompt = optString(body, 'prompt', MAX_PROMPT)
+    // Untitled, a session is named by its request's first line, as its commits and PR are.
+    const title = optString(body, 'title', MAX_TITLE) ?? (prompt ? subjectOf(prompt) : null)
     const proposalId = optString(body, 'proposalId', 64)
     if (!proposalId) {
       const since = Math.floor(Date.now() / 1000) - DAY_S

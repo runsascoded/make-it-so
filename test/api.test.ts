@@ -321,6 +321,8 @@ describe('sites and sessions', () => {
     const first = (await json('/api/sites/www/sessions', { method: 'POST', body: { prompt: 'one' }, cookie: ed })).body
     const second = await json('/api/sites/www/sessions', { method: 'POST', body: { prompt: 'two', proposalId: first.proposal.id }, cookie: ed })
     expect([second.status, second.body.proposal.id, second.body.session.proposalId]).toEqual([201, first.proposal.id, first.proposal.id])
+    // Untitled sessions are named by their request's first line; a continued proposal keeps its own title.
+    expect([first.session.title, first.proposal.title, second.body.session.title, second.body.proposal.title]).toEqual(['one', 'one', 'two', 'one'])
     const events = (await json(`/api/sites/www/sessions/${second.body.session.id}`, { cookie: ed })).body.events
     expect(events.map((e: { kind: string; sessionId: string | null }) => [e.kind, e.sessionId])).toEqual([
       ['created', null],
