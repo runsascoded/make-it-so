@@ -1,6 +1,6 @@
-import { useState } from 'react'
-import type { FormEvent } from 'react'
-import type { Block, Session } from '../types'
+import { Fragment, useState } from 'react'
+import type { FormEvent, ReactNode } from 'react'
+import type { Block, ProposalEvent, Session } from '../types'
 import { ApiError, useRunSession, useSendMessage, useSession } from './api'
 import { NotFound } from './App'
 import { Link, sitePath } from './router'
@@ -11,6 +11,28 @@ const EVENT_LABEL: Record<string, string> = {
   created: 'Proposal started',
   session: 'Session started',
   patch: 'Changes collected',
+  commit: 'Committed',
+  pr: 'Pull request opened',
+}
+
+const URL_RE = /https:\/\/[^\s<>"')]+/g
+
+/** Text with its https URLs as links (agent and status text name PRs and previews). */
+function Linked({ text }: { text: string }) {
+  const out: ReactNode[] = []
+  let at = 0
+  for (const m of text.matchAll(URL_RE)) {
+    out.push(text.slice(at, m.index), <a key={m.index} href={m[0]} target="_blank" rel="noreferrer">{m[0]}</a>)
+    at = m.index + m[0].length
+  }
+  out.push(text.slice(at))
+  return <>{out.map((n, i) => <Fragment key={i}>{n}</Fragment>)}</>
+}
+
+/** The proposal's PR, from the event that recorded opening it. */
+function prOf(events: ProposalEvent[]): { number: number; url: string } | null {
+  const e = events.findLast(e => e.kind === 'pr' && e.detail)
+  return e ? (JSON.parse(e.detail!) as { number: number; url: string }) : null
 }
 
 interface Body {
@@ -46,13 +68,18 @@ function JournalBlock({ b }: { b: Block }) {
       <div className="meta muted">
         {b.kind === 'user' ? b.author : b.kind === 'agent' ? 'Agent' : 'make-it-so'} · <When t={b.createdAt} />
       </div>
-      <div className="text">{text(b)}</div>
+      <div className="text">{b.kind === 'user' ? text(b) : <Linked text={text(b)} />}</div>
     </li>
   )
 }
 
 /** An event's detail line: a summary for the kinds whose detail is structured. */
 function detailOf(kind: string, detail: string): string {
+  if (kind === 'commit') {
+    const c = JSON.parse(detail) as { turn: number; sha: string }
+    return `turn ${c.turn}, ${c.sha.slice(0, 7)}`
+  }
+  if (kind === 'pr') return `#${(JSON.parse(detail) as { number: number }).number}`
   if (kind !== 'patch') return detail
   const d = JSON.parse(detail) as { turn: number; files: unknown[]; violations: unknown[] }
   const files = `${d.files.length} file${d.files.length === 1 ? '' : 's'}`
@@ -101,6 +128,7 @@ export function SessionPage({ site, id, me }: { site: string; id: string; me: st
   if (!detail.data) return null
   const { site: s, session, proposal, journal, events } = detail.data
   const mine = session.createdBy === me
+  const pr = prOf(events)
   return (
     <section>
       <p className="crumbs">
@@ -116,6 +144,16 @@ export function SessionPage({ site, id, me }: { site: string; id: string; me: st
       <p className="muted">
         Proposal <strong>{proposal.title ?? proposal.id}</strong> on <code>{proposal.branch}</code> ·{' '}
         <span className={`chip ${proposal.status}`}>{proposal.status}</span>
+        {pr && (
+          <>
+            {' '}· <a href={pr.url} target="_blank" rel="noreferrer">Pull request #{pr.number}</a>
+          </>
+        )}
+        {proposal.previewUrl && (
+          <>
+            {' '}· <a href={proposal.previewUrl} target="_blank" rel="noreferrer">Preview</a>
+          </>
+        )}
       </p>
 
       <h2>Chat</h2>

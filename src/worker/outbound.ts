@@ -8,6 +8,8 @@
  * - `model`: the Messages API, metered per member and site, through the org's AI Gateway when one is configured.
  * - `git`: read-only fetches of the site's own repos from GitHub.
  * - `npm`: the public registry, read-only, for `pnpm install`.
+ * - `tarball`: GitHub's tarballs of public repos at a full commit SHA, which lockfiles pin `github:` dependencies to
+ *   (EPC's `use-prms`). Immutable and credential-free, so nothing the sandbox can change or exfiltrate through.
  * - `deny`: everything else, with a message the agent can act on.
  */
 import type { MisConfig, SiteConfig } from '../config'
@@ -15,7 +17,7 @@ import { costMicroUsd, knownModel, usageFromMessage, usageFromStream } from '../
 import type { Env } from './env'
 import { store } from './store'
 
-export type OutboundTarget = 'model' | 'git' | 'npm' | 'deny'
+export type OutboundTarget = 'model' | 'git' | 'npm' | 'tarball' | 'deny'
 
 /** Bound per intercept by the session Durable Object; re-bound at each turn so usage carries the turn number. */
 export interface OutboundProps {
@@ -31,6 +33,7 @@ export const INTERCEPTS: [host: string, target: OutboundTarget][] = [
   ['api.anthropic.com', 'model'],
   ['github.com', 'git'],
   ['registry.npmjs.org', 'npm'],
+  ['codeload.github.com', 'tarball'],
 ]
 
 export interface OutboundDeps {
@@ -45,6 +48,7 @@ export interface OutboundDeps {
 const ANTHROPIC = 'https://api.anthropic.com'
 const GITHUB = 'https://github.com'
 const NPM = 'https://registry.npmjs.org'
+const CODELOAD = 'https://codeload.github.com'
 const DAY_S = 86_400
 
 const MESSAGES = '/v1/messages'
@@ -52,6 +56,9 @@ const COUNT_TOKENS = '/v1/messages/count_tokens'
 const MODEL_HEADERS = ['content-type', 'accept', 'anthropic-version', 'anthropic-beta', 'user-agent']
 const GIT_HEADERS = ['content-type', 'content-encoding', 'accept', 'git-protocol', 'user-agent']
 const NPM_HEADERS = ['accept', 'user-agent', 'if-none-match', 'if-modified-since']
+
+/** `owner/repo`, then a tarball at a full commit SHA: what pnpm's lockfile records for a `github:` dependency. */
+const TARBALL_PATH = /^\/[A-Za-z0-9-]+\/[A-Za-z0-9._-]+\/(?:legacy\.)?tar\.gz\/[0-9a-f]{40}$/
 
 /** `owner/repo` with an optional `.git`, then a smart-HTTP fetch endpoint. Pushes (`git-receive-pack`) never match. */
 const GIT_PATH = /^\/([A-Za-z0-9-]+)\/([A-Za-z0-9._-]+?)(?:\.git)?\/(info\/refs|git-upload-pack)$/
@@ -160,7 +167,9 @@ function git(req: Request, url: URL, d: OutboundDeps): Promise<Response> | Respo
   if (!fetching) return refuse('git is read-only from the sandbox; make-it-so commits the session\'s changes itself')
 
   const headers = pick(req.headers, GIT_HEADERS)
-  if (d.env.GIT_READ_TOKEN) headers.set('authorization', `Basic ${btoa(`x-access-token:${d.env.GIT_READ_TOKEN}`)}`)
+  // Only fetch endpoints reach here, so a write token is used read-only.
+  const token = d.env.GIT_READ_TOKEN ?? d.env.GITHUB_TOKEN
+  if (token) headers.set('authorization', `Basic ${btoa(`x-access-token:${token}`)}`)
   return d.upstream(
     new Request(`${GITHUB}${url.pathname}${url.search}`, {
       method: req.method,
@@ -178,6 +187,14 @@ function npm(req: Request, url: URL, d: OutboundDeps): Promise<Response> | Respo
   )
 }
 
+function tarball(req: Request, url: URL, d: OutboundDeps): Promise<Response> | Response {
+  if ((req.method !== 'GET' && req.method !== 'HEAD') || !TARBALL_PATH.test(url.pathname) || url.search)
+    return refuse('the sandbox may only download tarballs of GitHub repos at a full commit SHA, as lockfiles pin them')
+  return d.upstream(
+    new Request(`${CODELOAD}${url.pathname}`, { method: req.method, headers: pick(req.headers, NPM_HEADERS), redirect: 'manual' }),
+  )
+}
+
 export async function handleOutbound(req: Request, d: OutboundDeps): Promise<Response> {
   const url = new URL(req.url)
   switch (d.props.target) {
@@ -187,9 +204,11 @@ export async function handleOutbound(req: Request, d: OutboundDeps): Promise<Res
       return git(req, url, d)
     case 'npm':
       return npm(req, url, d)
+    case 'tarball':
+      return tarball(req, url, d)
     case 'deny':
       return refuse(
-        `the sandbox can't reach ${url.host}. It can reach the model API, this site's own repos on GitHub (read-only) and the npm registry.`,
+        `the sandbox can't reach ${url.host}. It can reach the model API, this site's own repos on GitHub (read-only), the npm registry, and GitHub tarballs at pinned commits.`,
       )
   }
 }

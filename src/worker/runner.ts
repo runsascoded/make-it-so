@@ -4,11 +4,14 @@
  *
  *   starting → (check out, install) → ready → (the next user message) → turn → (agent exits; judge) → ready …
  *
- * The journal and the session row live in D1, as the API reads them; the latest judged change set lives here, for
- * the GitHub slice to commit.
+ * The journal and the session row live in D1, as the API reads them. Each judged change set is kept here, and, with
+ * GitHub access, committed to the proposal's branch, whose PR opens with the first commit.
  */
 import { DurableObject } from 'cloudflare:workers'
-import type { MisConfig } from '../config'
+import type { Change } from '../changes'
+import type { MisConfig, SiteConfig } from '../config'
+import { commitChanges, commitIdentity, gitHub, GitHubError, openPullRequest, subjectOf } from '../github'
+import { previewUrl } from '../previews'
 import { collect, judgedDraft, poll, prepare, SandboxError, startTurn } from '../runner/core'
 import type { Judged } from '../runner/core'
 import type { Draft } from '../runner/events'
@@ -137,6 +140,10 @@ export function runnerClass(config: MisConfig) {
         files: judged.entries.map(e => ({ path: e.path, status: e.status })),
         violations: judged.violations,
       })
+      if (judged.changes?.length) {
+        await db.appendBlocks(id, a.turn, a.seq, [await this.commit(s, site, a.turn, judged.changes)])
+        a.seq += 1
+      }
       s.turnsRun = a.turn
       s.active = null
       s.phase = 'ready'
@@ -177,6 +184,67 @@ export function runnerClass(config: MisConfig) {
         }
         if (i >= READY_TRIES) throw new SandboxError('the sandbox did not become ready')
         await sleep(1_000)
+      }
+    }
+
+    /**
+     * Commit an accepted change set to the proposal's branch, opening its PR with the first commit. GitHub's
+     * failures are reported in the chat rather than failing the session: the change set is kept, and the next turn's
+     * commit includes it.
+     */
+    private async commit(s: State, site: SiteConfig, turn: number, changes: Change[]): Promise<Draft> {
+      const token = this.env.GITHUB_TOKEN
+      if (!token)
+        return {
+          kind: 'status',
+          body: { text: 'Not committed: this deployment has no GitHub access yet (`GITHUB_TOKEN`). The changes are kept.', status: 'done' },
+        }
+      const db = store(this.env.DB)
+      const id = s.init.session
+      const proposal = await db.proposalById(s.init.proposalId)
+      if (!proposal) throw new Error(`session ${id} has no proposal ${s.init.proposalId}`)
+      const gh = gitHub(token)
+      const repo = site.repos.private
+      const request = await db.turnRequest(id, turn)
+      try {
+        const committed = await commitChanges(gh, {
+          repo,
+          branch: proposal.branch,
+          base: s.baseSha!,
+          head: proposal.headSha,
+          changes,
+          author: await commitIdentity(s.init.member, this.env.SESSION_SECRET),
+          message: `${subjectOf(request)}\n\nmake-it-so session ${id}, turn ${turn}.\n\nCo-Authored-By: Claude <noreply@anthropic.com>\n`,
+        })
+        if (!committed) return { kind: 'status', body: { text: 'Nothing new to commit since the last turn.', status: 'done' } }
+        const preview = previewUrl(site, proposal.branch)
+        // Recorded before the PR, so a failure opening it doesn't strand the commit: the next turn builds on it.
+        await db.recordCommit(proposal.id, { headSha: committed.sha, previewUrl: preview })
+        await db.addEvent(proposal.id, id, null, 'commit', { turn, sha: committed.sha })
+        let pr = proposal.prNumber === null ? null : { number: proposal.prNumber, url: `https://github.com/${repo}/pull/${proposal.prNumber}` }
+        if (!pr) {
+          const quoted = request.slice(0, 2_000).split('\n').map(l => `> ${l}`).join('\n')
+          pr = await openPullRequest(gh, {
+            repo,
+            branch: proposal.branch,
+            base: site.base,
+            title: proposal.title ?? subjectOf(request),
+            body: [
+              `Requested by ${s.init.member.split('@')[0]} in make-it-so session \`${id}\`:`,
+              quoted,
+              ...(preview ? [`Preview: ${preview}`] : []),
+              'make-it-so commits each turn of the session to this branch.',
+            ].join('\n\n'),
+          })
+          await db.recordCommit(proposal.id, { headSha: committed.sha, previewUrl: preview, prNumber: pr.number })
+          await db.addEvent(proposal.id, id, null, 'pr', { number: pr.number, url: pr.url })
+        }
+        const lines = [`Committed to ${proposal.branch} (${committed.sha.slice(0, 7)}); pull request #${pr.number}: ${pr.url}`]
+        if (preview) lines.push(`Preview, once it builds (a few minutes): ${preview}`)
+        return { kind: 'status', body: { text: lines.join('\n'), status: 'done' } }
+      } catch (e) {
+        if (!(e instanceof GitHubError)) throw e
+        return { kind: 'status', body: { text: `Couldn't commit to GitHub (${e.message}). The changes are kept.`, status: 'error' } }
       }
     }
 

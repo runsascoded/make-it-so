@@ -257,6 +257,36 @@ export function store(db: D1Database, ids: () => string = newId) {
       return results.map(r => ({ kind: r.kind, actor: r.actor, sessionId: r.session_id, createdAt: r.created_at, detail: r.detail }))
     },
 
+    /** A proposal by id, for make-it-so's own use (no viewer). */
+    async proposalById(id: string): Promise<Proposal | null> {
+      const r = await db.prepare('SELECT * FROM proposals WHERE id = ?').bind(id).first<ProposalRow>()
+      return r ? proposal(r) : null
+    },
+
+    /** What the member asked for in a turn: its messages' text, in order. */
+    async turnRequest(sessionId: string, turn: number): Promise<string> {
+      const { results } = await db
+        .prepare("SELECT body FROM journal WHERE session_id = ? AND turn = ? AND kind = 'user' ORDER BY seq")
+        .bind(sessionId, turn)
+        .all<{ body: string }>()
+      return results
+        .map(r => (JSON.parse(r.body) as { text?: unknown }).text)
+        .filter((t): t is string => typeof t === 'string')
+        .join('\n\n')
+    },
+
+    /** The proposal's branch moved to `headSha`; with `pr`, its PR is open. */
+    async recordCommit(id: string, c: { headSha: string; previewUrl: string | null; prNumber?: number }) {
+      await db
+        .prepare(
+          `UPDATE proposals SET head_sha = ?, preview_url = ?, updated_at = ?,
+             pr_number = COALESCE(?, pr_number), status = CASE WHEN ? IS NOT NULL AND status = 'draft' THEN 'open' ELSE status END
+           WHERE id = ?`,
+        )
+        .bind(c.headSha, c.previewUrl, now(), c.prNumber ?? null, c.prNumber ?? null, id)
+        .run()
+    },
+
     /** The next free block number in a turn of the journal. */
     async nextSeq(sessionId: string, turn: number): Promise<number> {
       const row = await db

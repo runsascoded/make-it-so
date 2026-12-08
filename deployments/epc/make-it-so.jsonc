@@ -1,0 +1,30 @@
+// The Embankment Preservation Coalition's deployment: embankment.org, make-it-so's reference site. For now it runs
+// only in local development (`MIS_CONFIG=deployments/epc/make-it-so.jsonc pnpm dev`, with `dev/wrangler.jsonc`); its
+// own `wrangler.jsonc` comes with `mis up` (slice 7).
+{
+  "org": "Embankment Preservation Coalition",
+  "admins": ["ryan@embankment.org"],
+  "sites": {
+    "www": {
+      "name": "embankment.org",
+      "url": "https://embankment.org",
+      // Work happens in the private repo; its `main` is pushed to the public one, which deploys production (decision 18).
+      "repos": { "private": "embankmentjc/www-dev", "public": "embankmentjc/www" },
+      "base": "main",
+      // EPC's `check-paths.mjs` allowlist, plus JSON under `pages/` (the section registries, `pages/sections/*.json`).
+      "editable": [
+        { "prefix": "pages/", "ext": [".ts", ".tsx", ".css", ".scss", ".json"] },
+        { "prefix": "components/", "ext": [".ts", ".tsx", ".css", ".scss"] },
+        { "prefix": "public/images/", "ext": [".jpg", ".jpeg", ".png", ".webp", ".gif", ".avif", ".pdf"] },
+        { "prefix": "public/pdf/", "ext": [".pdf"] },
+        { "prefix": "public/css/", "ext": [".css"] },
+      ],
+      "commands": { "install": "pnpm install", "dev": "pnpm dev", "build": "pnpm run build:cf", "test": "pnpm test" },
+      // `epc-www-preview` builds every branch of `www-dev` (Workers Builds, `wrangler.jsonc`'s `env.preview`).
+      "preview": "workers-builds",
+      "previewHost": "epc-www-preview.ryan-b49.workers.dev",
+      "prompt": "You edit the Embankment Preservation Coalition's website, embankment.org, for its board and volunteers. Page text lives in pages/*.tsx, shared pieces in components/ (components/theme.tsx has the reusable sections), images in public/images/. Follow the repository's CLAUDE.md for images and section anchors. Change content, components, styles and images only. Keep the site's voice: plain, warm and factual. Ask before restructuring a page or removing content, and hand anything else (signups, server code, deploys) to a developer.",
+      "limits": { "proposalsPerDay": 10, "usdPerDay": 10 },
+    },
+  },
+}

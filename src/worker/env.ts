@@ -33,4 +33,10 @@ export interface Env {
    * fetching the sites' private repos into sandboxes. Public repos need none.
    */
   GIT_READ_TOKEN?: string
+  /**
+   * Until the GitHub App (slice 4): a token with Contents and Pull requests write on the sites' private repos, with
+   * which the controller commits accepted change sets and opens PRs. The sandbox's read-only git route falls back to
+   * it when there's no `GIT_READ_TOKEN`; it never reaches the sandbox.
+   */
+  GITHUB_TOKEN?: string
 }

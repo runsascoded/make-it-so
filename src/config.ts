@@ -44,6 +44,11 @@ export interface SiteConfig {
   editable: EditableRule[]
   commands: SiteCommands
   preview: PreviewMethod
+  /**
+   * `workers-builds`: the preview Worker's own host, `<worker>.<subdomain>.workers.dev`. Its branch previews are then
+   * at `<branch alias>-<worker>.<subdomain>.workers.dev` (`src/previews.ts`).
+   */
+  previewHost?: string
   /** The agent's model, one make-it-so can meter (`src/usage.ts`). Default `claude-opus-5-5`. */
   model: string
   /** The site's system prompt: guidance only; the hard limits are enforced outside the model. */
@@ -77,6 +82,7 @@ export const SITE_ID = /^[a-z][a-z0-9-]{0,31}$/
 const REPO = /^[A-Za-z0-9-]+\/[A-Za-z0-9._-]+$/
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
 const EXT = /^\.[a-z0-9]+$/
+const HOST = /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,}$/
 const PREVIEW_METHODS: readonly PreviewMethod[] = ['workers-builds', 'pages']
 
 export class ConfigError extends Error {
@@ -142,7 +148,7 @@ class Checker {
 
 function site(c: Checker, raw: unknown, path: string): SiteConfig | undefined {
   if (!isObj(raw)) return c.fail(path, 'expected an object')
-  c.keys(raw, path, ['name', 'url', 'repos', 'base', 'editable', 'commands', 'preview', 'model', 'prompt', 'limits'])
+  c.keys(raw, path, ['name', 'url', 'repos', 'base', 'editable', 'commands', 'preview', 'previewHost', 'model', 'prompt', 'limits'])
   const name = c.str(raw, 'name', path)
   const url = c.url(raw, 'url', path)
 
@@ -192,6 +198,8 @@ function site(c: Checker, raw: unknown, path: string): SiteConfig | undefined {
 
   const preview = raw.preview
   if (!PREVIEW_METHODS.includes(preview as PreviewMethod)) c.fail(`${path}.preview`, `expected one of ${PREVIEW_METHODS.join(', ')}`)
+  const previewHost = c.optStr(raw, 'previewHost', path, HOST)
+  if (previewHost && preview !== 'workers-builds') c.fail(`${path}.previewHost`, 'only applies to "preview": "workers-builds"')
 
   const model = raw.model === undefined ? DEFAULT_MODEL : c.str(raw, 'model', path)
   if (model && !knownModel(model)) c.fail(`${path}.model`, `make-it-so has no price for ${model}, so it can't meter it`)
@@ -220,7 +228,19 @@ function site(c: Checker, raw: unknown, path: string): SiteConfig | undefined {
 
   if (!name || !url || !repos || !base || !editable || !commands || !prompt) return undefined
   if (!model) return undefined
-  return { name, url, repos, base, editable, commands, preview: preview as PreviewMethod, model, prompt, limits }
+  return {
+    name,
+    url,
+    repos,
+    base,
+    editable,
+    commands,
+    preview: preview as PreviewMethod,
+    ...(previewHost ? { previewHost } : {}),
+    model,
+    prompt,
+    limits,
+  }
 }
 
 /** Validate an already-parsed config object. Throws `ConfigError` listing every problem. */

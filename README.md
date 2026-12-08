@@ -40,4 +40,10 @@ AI_GATEWAY_URL=https://gateway.ai.cloudflare.com/v1/<account>/<gateway>/anthropi
 AI_GATEWAY_TOKEN=…
 ```
 
-and, for a site whose repos are private, `GIT_READ_TOKEN` (a GitHub token that can read them; until the GitHub App in slice 4). None of these reach the container: its outbound proxy adds them.
+and, to commit each turn's accepted changes to the proposal's branch and open its PR, `GITHUB_TOKEN`: a fine-grained token with Contents and Pull requests write on the site's private repo (until the GitHub App in slice 4). The sandbox clones private repos with it too, read-only; `GIT_READ_TOKEN` overrides that with a read-only token. None of these reach the container: its outbound proxy and the controller add them.
+
+`MIS_CONFIG` runs another deployment's config against the same local Worker, e.g. EPC's:
+
+```bash
+MIS_CONFIG=deployments/epc/make-it-so.jsonc MIS_CONTAINERS=1 pnpm dev
+```
