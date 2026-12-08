@@ -47,3 +47,7 @@ and, to commit each turn's accepted changes to the proposal's branch and open it
 ```bash
 MIS_CONFIG=deployments/epc/make-it-so.jsonc MIS_CONTAINERS=1 pnpm dev
 ```
+
+Without Docker here, run it on a Linux VM that has it (e.g. an [exe.dev] VM): `scripts/devbox setup <host>` installs Node and pnpm there if missing, pushes `main` over SSH, copies `dev/.dev.vars` and migrates; `scripts/devbox start <host>` starts the dev server with containers (EPC's config by default); `scripts/devbox tunnel <host>` serves it at http://127.0.0.1:4160, where dev sign-in works.
+
+[exe.dev]: https://exe.dev

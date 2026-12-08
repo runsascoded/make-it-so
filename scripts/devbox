@@ -1,0 +1,68 @@
+#!/usr/bin/env bash
+# Run make-it-so's dev server, sandbox containers included, on a remote Linux VM with Docker (an exe.dev VM, say),
+# for machines that can't run Docker themselves. The VM gets this repo's committed `main`, pushed over SSH (no
+# GitHub), and a copy of `dev/.dev.vars`, which is never printed. The browser reaches the dev server through an SSH
+# tunnel to 127.0.0.1, so dev sign-in (loopback hosts only) works, and its cookies stay apart from a local dev
+# server's on `localhost`.
+#
+#   scripts/devbox setup  <host>          install Node 24 and pnpm if missing, push `main`, copy dev vars, install, migrate
+#   scripts/devbox push   <host>          push `main` again and check it out
+#   scripts/devbox start  <host> [config] (re)start the dev server with containers; config defaults to EPC's
+#   scripts/devbox log    <host>          the dev server's recent log
+#   scripts/devbox tunnel <host> [port]   forward http://127.0.0.1:<port> (default 4160) to the VM's dev server
+set -euo pipefail
+
+cmd=${1:?usage: scripts/devbox setup|push|start|log|tunnel <host>}
+host=${2:?usage: scripts/devbox $cmd <host>}
+dir=make-it-so
+root=$(git rev-parse --show-toplevel)
+# Non-interactive SSH shells don't read profiles, so load nvm's Node where setup installed it.
+node='[ -s ~/.nvm/nvm.sh ] && . ~/.nvm/nvm.sh;'
+
+# The VM's checkout stays on a detached HEAD, so pushing `main` into it is never a push to its checked-out branch.
+push() {
+  ssh "$host" "[ -d $dir/.git ] || git init -q -b unborn $dir"
+  git -C "$root" push -q --force "$host:$dir" main:main
+  ssh "$host" "git -C $dir checkout -q --force --detach main && git -C $dir log --oneline -1"
+}
+
+case $cmd in
+  setup)
+    ssh "$host" 'bash -s' <<'EOF'
+set -euo pipefail
+docker info >/dev/null 2>&1 || { echo "docker isn't usable here" >&2; exit 1; }
+if ! command -v node >/dev/null || [ "$(node -p 'process.versions.node.split(".")[0]')" -lt 24 ]; then
+  export NVM_DIR=$HOME/.nvm
+  [ -s "$NVM_DIR/nvm.sh" ] || curl -fsSL https://raw.githubusercontent.com/nvm-sh/nvm/v0.40.3/install.sh | bash >/dev/null
+  . "$NVM_DIR/nvm.sh"
+  nvm install 24 >/dev/null
+  nvm alias default 24 >/dev/null
+fi
+command -v pnpm >/dev/null || npm install --global --silent pnpm@10
+echo "node $(node --version), pnpm $(pnpm --version), $(docker --version)"
+EOF
+    push
+    scp -q "$root/dev/.dev.vars" "$host:$dir/dev/.dev.vars"
+    ssh "$host" "$node chmod 600 $dir/dev/.dev.vars && cd $dir && mkdir -p tmp && pnpm install --silent && pnpm db:local >tmp/db-local.log 2>&1 && echo ready"
+    ;;
+  push)
+    push
+    ;;
+  start)
+    config=${3:-deployments/epc/make-it-so.jsonc}
+    # `[v]ite`: a pattern that doesn't match this command's own shell.
+    ssh "$host" "$node cd $dir && { pkill -f '[v]ite' || true; } && sleep 1 && MIS_CONFIG=$config MIS_CONTAINERS=1 setsid nohup pnpm dev >tmp/dev.log 2>&1 </dev/null & sleep 10; tail -5 $dir/tmp/dev.log"
+    ;;
+  log)
+    ssh "$host" "tail -40 $dir/tmp/dev.log"
+    ;;
+  tunnel)
+    port=${3:-4160}
+    echo "http://127.0.0.1:$port → $host:4158 (Ctrl-C to close)"
+    exec ssh -N -L "127.0.0.1:$port:127.0.0.1:4158" "$host"
+    ;;
+  *)
+    echo "unknown command: $cmd" >&2
+    exit 2
+    ;;
+esac
