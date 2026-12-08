@@ -2,6 +2,7 @@
 import { branchFor, newId } from '../ids'
 import type { Block, Lifecycle, Proposal, ProposalEvent, ProposalStatus, Session } from '../types'
 import type { Draft } from '../runner/events'
+import type { Attachment } from '../uploads'
 import type { Usage } from '../usage'
 
 const now = () => Math.floor(Date.now() / 1000)
@@ -116,12 +117,70 @@ export interface NewSession {
   title: string | null
   /** The first user message, if the session starts with one. */
   prompt: string | null
+  /** Uploads attached to the first message (`attachable`). */
+  attachments?: Attachment[]
   /** Continue an existing proposal; otherwise start one. */
   proposalId?: string
 }
 
+/** A user block's body: the member's text, and the files attached to it. */
+const messageBody = (text: string, attachments: Attachment[]) => (attachments.length ? { text, attachments } : { text })
+
 export function store(db: D1Database, ids: () => string = newId) {
+  /** Attach uploads to their session; `attachable` checked that they're free. */
+  const attachStatements = (attachments: Attachment[], sessionId: string) =>
+    attachments.map(a => db.prepare('UPDATE uploads SET session_id = ? WHERE id = ? AND session_id IS NULL').bind(sessionId, a.id))
+
   return {
+    async addUpload(u: { site: string; member: string; name: string; type: string; data: Uint8Array }): Promise<Attachment> {
+      const a: Attachment = { id: ids(), name: u.name, type: u.type, size: u.data.byteLength }
+      const bytes = u.data.buffer.slice(u.data.byteOffset, u.data.byteOffset + u.data.byteLength)
+      await db
+        .prepare('INSERT INTO uploads (id, site, member, name, type, size, data, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+        .bind(a.id, u.site, u.member, a.name, a.type, a.size, bytes, now())
+        .run()
+      return a
+    },
+
+    async countUploadsSince(site: string, member: string, since: number): Promise<number> {
+      const r = await db
+        .prepare('SELECT COUNT(*) AS n FROM uploads WHERE site = ? AND member = ? AND created_at >= ?')
+        .bind(site, member, since)
+        .first<{ n: number }>()
+      return r?.n ?? 0
+    },
+
+    /** The member's uploads with these ids, in order, if each is theirs, on this site, and not yet attached; else null. */
+    async attachable(uploadIds: string[], site: string, member: string): Promise<Attachment[] | null> {
+      if (!uploadIds.length) return []
+      const { results } = await db
+        .prepare(
+          `SELECT id, name, type, size FROM uploads
+           WHERE site = ? AND member = ? AND session_id IS NULL AND id IN (${uploadIds.map(() => '?').join(', ')})`,
+        )
+        .bind(site, member, ...uploadIds)
+        .all<Attachment>()
+      const byId = new Map(results.map(r => [r.id, r]))
+      const found = uploadIds.map(id => byId.get(id))
+      return found.every(a => a !== undefined) && new Set(uploadIds).size === uploadIds.length ? (found as Attachment[]) : null
+    },
+
+    /** An upload's owner and session, to decide who may see it; null if it isn't on this site. */
+    async uploadInfo(id: string, site: string): Promise<{ member: string; sessionId: string | null; name: string; type: string } | null> {
+      const r = await db
+        .prepare('SELECT member, session_id, name, type FROM uploads WHERE id = ? AND site = ?')
+        .bind(id, site)
+        .first<{ member: string; session_id: string | null; name: string; type: string }>()
+      return r ? { member: r.member, sessionId: r.session_id, name: r.name, type: r.type } : null
+    },
+
+    async uploadData(id: string): Promise<Uint8Array<ArrayBuffer>> {
+      const r = await db.prepare('SELECT data FROM uploads WHERE id = ?').bind(id).first<{ data: ArrayBuffer | number[] }>()
+      if (!r) throw new Error(`no upload ${id}`)
+      // D1 returns BLOBs as arrays of numbers.
+      return new Uint8Array(r.data)
+    },
+
     async countProposalsSince(site: string, member: string, since: number): Promise<number> {
       const r = await db
         .prepare('SELECT COUNT(*) AS n FROM proposals WHERE site = ? AND created_by = ? AND created_at >= ?')
@@ -212,11 +271,12 @@ export function store(db: D1Database, ids: () => string = newId) {
           .prepare("INSERT INTO proposal_events (proposal_id, session_id, created_at, actor, kind) VALUES (?, ?, ?, ?, 'session')")
           .bind(p.id, s.id, t, member),
       )
-      if (n.prompt)
+      if (n.prompt || n.attachments?.length)
         stmts.push(
           db
             .prepare("INSERT INTO journal (session_id, turn, seq, kind, author, body, created_at) VALUES (?, 1, 0, 'user', ?, ?, ?)")
-            .bind(s.id, member, JSON.stringify({ text: n.prompt }), t),
+            .bind(s.id, member, JSON.stringify(messageBody(n.prompt ?? '', n.attachments ?? [])), t),
+          ...attachStatements(n.attachments ?? [], s.id),
         )
       await db.batch(stmts)
       return { session: s, proposal: p }
@@ -315,7 +375,7 @@ export function store(db: D1Database, ids: () => string = newId) {
      * it (only messages so far), else a new one. One statement, so it serializes with `claimTurn`: a message lands
      * either before the agent's start marker, and is part of that turn, or in the next.
      */
-    async addMessage(sessionId: string, author: string, text: string): Promise<{ turn: number; seq: number }> {
+    async addMessage(sessionId: string, author: string, text: string, attachments: Attachment[] = []): Promise<{ turn: number; seq: number }> {
       const row = await db
         .prepare(
           `INSERT INTO journal (session_id, turn, seq, kind, author, body, created_at)
@@ -330,10 +390,10 @@ export function store(db: D1Database, ids: () => string = newId) {
            )
            RETURNING turn, seq`,
         )
-        .bind(sessionId, author, JSON.stringify({ text }), now())
+        .bind(sessionId, author, JSON.stringify(messageBody(text, attachments)), now())
         .first<{ turn: number; seq: number }>()
       if (!row) throw new Error(`no journal row written for session ${sessionId}`)
-      await db.prepare('UPDATE sessions SET updated_at = ? WHERE id = ?').bind(now(), sessionId).run()
+      await db.batch([db.prepare('UPDATE sessions SET updated_at = ? WHERE id = ?').bind(now(), sessionId), ...attachStatements(attachments, sessionId)])
       return row
     },
 
@@ -342,7 +402,7 @@ export function store(db: D1Database, ids: () => string = newId) {
      * the messages, as content for the agent. Null while the turn has no messages. Claiming a claimed turn changes
      * nothing and returns the same messages, so a retried step is safe.
      */
-    async claimTurn(sessionId: string, turn: number): Promise<{ content: unknown[]; nextSeq: number } | null> {
+    async claimTurn(sessionId: string, turn: number): Promise<{ content: unknown[]; attachments: Attachment[]; nextSeq: number } | null> {
       const [, all] = await db.batch<{ seq: number; kind: Block['kind']; body: string }>([
         db
           .prepare(
@@ -357,12 +417,12 @@ export function store(db: D1Database, ids: () => string = newId) {
       const rows = all.results
       const started = rows.findIndex(r => r.kind !== 'user')
       if (started <= 0) return null
-      const content = rows.slice(0, started).flatMap(r => {
-        const body = JSON.parse(r.body) as { text?: unknown; content?: unknown }
+      const bodies = rows.slice(0, started).map(r => JSON.parse(r.body) as { text?: unknown; content?: unknown; attachments?: Attachment[] })
+      const content = bodies.flatMap(body => {
         if (Array.isArray(body.content)) return body.content as unknown[]
-        return typeof body.text === 'string' ? [{ type: 'text', text: body.text }] : []
+        return typeof body.text === 'string' && body.text ? [{ type: 'text', text: body.text }] : []
       })
-      return { content, nextSeq: rows[rows.length - 1].seq + 1 }
+      return { content, attachments: bodies.flatMap(b => b.attachments ?? []), nextSeq: rows[rows.length - 1].seq + 1 }
     },
 
     async updateSession(

@@ -3,15 +3,19 @@
  * turns, and collect and judge what the agent changed. Each step is a function of a `Sandbox`, so tests drive it
  * with a scripted fake; `src/worker/runner.ts` sequences the steps and persists the state between them.
  */
+import { base64 } from '../base64'
 import { isDeletion, parseRawDiff, sizeViolations, violations } from '../changes'
 import type { Change, RawEntry, Violation } from '../changes'
 import type { SiteConfig } from '../config'
+import { isImage } from '../uploads'
 import { blocksFor, completeLines, SITE_DIR } from './events'
 import type { Draft } from './events'
 import { HOME } from './sandbox'
 import type { ExecResult, Sandbox } from './sandbox'
 
 export const MIS_DIR = `${HOME}/.mis`
+/** Where a turn's attachments are saved: outside the checkout, so they aren't part of the change. */
+export const UPLOADS_DIR = `${HOME}/uploads`
 const ERR_MAX = 1_000
 /**
  * The most agent output one poll reads. A single event can be large (a tool result with an image is base64), but
@@ -81,6 +85,40 @@ export function restartNote(branch: string, earlier: string[]): string {
     ...(earlier.length ? [`The member's earlier requests, oldest first:\n${list}`] : []),
     'Their new message follows.',
   ].join('\n\n')
+}
+
+export interface UploadFile {
+  name: string
+  type: string
+  data: Uint8Array
+}
+
+const kb = (n: number) => (n < 1e6 ? `${Math.round(n / 1e3)} KB` : `${(n / 1e6).toFixed(1)} MB`)
+
+/**
+ * Save a turn's attachments in the sandbox (`~/uploads/turn-<n>/`), and return the content that tells the agent
+ * where they are, followed by the images themselves, for it to see.
+ */
+export async function placeUploads(sb: Sandbox, turn: number, files: UploadFile[]): Promise<unknown[]> {
+  if (!files.length) return []
+  const dir = `${UPLOADS_DIR}/turn-${turn}`
+  await must(sb, 'making the uploads folder', ['mkdir', '-p', dir])
+  const used = new Set<string>()
+  const lines: string[] = []
+  for (const f of files) {
+    let name = f.name
+    for (let i = 2; used.has(name); i++) name = f.name.replace(/(\.[^.]+)?$/, `-${i}$1`)
+    used.add(name)
+    await writeFile(sb, `${dir}/${name}`, f.data)
+    lines.push(`- ${dir}/${name} (${f.type}, ${kb(f.data.byteLength)})`)
+  }
+  const note = [
+    `The member attached ${files.length === 1 ? 'a file' : `${files.length} files`}, saved here:`,
+    ...lines,
+    "Copy what you use into the site, resized and compressed as the site's conventions say; the uploads folder isn't part of your change.",
+  ].join('\n')
+  const images = files.filter(f => isImage(f.type)).map(f => ({ type: 'image', source: { type: 'base64', media_type: f.type, data: base64(f.data) } }))
+  return [{ type: 'text', text: note }, ...images]
 }
 
 /** The agent's standing instructions: the site's own prompt, then the limits make-it-so enforces regardless. */

@@ -1,6 +1,21 @@
 import { describe, expect, it } from 'vitest'
 import { validateConfig } from '../src/config'
-import { collect, judgedDraft, MIS_DIR, poll, prepare, READ_MAX, restartNote, restore, SandboxError, startTurn, systemPrompt, turnInput } from '../src/runner/core'
+import {
+  collect,
+  judgedDraft,
+  MIS_DIR,
+  placeUploads,
+  poll,
+  prepare,
+  READ_MAX,
+  restartNote,
+  restore,
+  SandboxError,
+  startTurn,
+  systemPrompt,
+  turnInput,
+  UPLOADS_DIR,
+} from '../src/runner/core'
 import { blocksFor, completeLines, SITE_DIR, toolSummary } from '../src/runner/events'
 import type { ExecResult, RunOptions, Sandbox } from '../src/runner/sandbox'
 
@@ -170,6 +185,33 @@ describe('a turn', () => {
     expect(dec(sb.files.get(`${MIS_DIR}/turn-2.in`)!)).toBe(`${JSON.stringify({ type: 'user', message: { role: 'user', content } })}\n`)
     expect(sb.spawned).toEqual([['mis-turn', '2', 'claude-opus-5-5', '0f8c-uuid', 'resume']])
     expect(turnInput('hi')).toBe('{"type":"user","message":{"role":"user","content":"hi"}}\n')
+  })
+
+  it("saves a turn's attachments outside the checkout, and shows the agent where they are and the images", async () => {
+    const dir = `${UPLOADS_DIR}/turn-3`
+    const sb = new FakeSandbox({ [`mkdir -p ${dir}`]: ok() })
+    const png = enc('png-bytes')
+    const content = await placeUploads(sb, 3, [
+      { name: 'trail.png', type: 'image/png', data: png },
+      { name: 'minutes.pdf', type: 'application/pdf', data: new Uint8Array(1_250_000) },
+      { name: 'trail.png', type: 'image/png', data: png },
+    ])
+    expect([...sb.files.keys()]).toEqual([`${dir}/trail.png`, `${dir}/minutes.pdf`, `${dir}/trail-2.png`])
+    expect(content).toEqual([
+      {
+        type: 'text',
+        text: [
+          'The member attached 3 files, saved here:',
+          `- ${dir}/trail.png (image/png, 0 KB)`,
+          `- ${dir}/minutes.pdf (application/pdf, 1.3 MB)`,
+          `- ${dir}/trail-2.png (image/png, 0 KB)`,
+          "Copy what you use into the site, resized and compressed as the site's conventions say; the uploads folder isn't part of your change.",
+        ].join('\n'),
+      },
+      { type: 'image', source: { type: 'base64', media_type: 'image/png', data: btoa('png-bytes') } },
+      { type: 'image', source: { type: 'base64', media_type: 'image/png', data: btoa('png-bytes') } },
+    ])
+    expect(await placeUploads(sb, 4, [])).toEqual([])
   })
 
   const line = (o: object) => `${JSON.stringify(o)}\n`

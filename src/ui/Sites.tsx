@@ -2,6 +2,7 @@ import { useState } from 'react'
 import type { FormEvent } from 'react'
 import type { Proposal, Session } from '../types'
 import { ApiError, useCreateSession, useSite, useSites } from './api'
+import { AttachButton, PendingAttachments, useAttachments } from './Attach'
 import { NotFound } from './App'
 import { Link, navigate, sessionPath, sitePath } from './router'
 import { When } from './Tip'
@@ -58,17 +59,18 @@ export function SitePage({ site }: { site: string }) {
 
 function NewSession({ site }: { site: string }) {
   const create = useCreateSession(site)
+  const att = useAttachments(site)
   const [title, setTitle] = useState('')
   const [prompt, setPrompt] = useState('')
   const submit = (e: FormEvent) => {
     e.preventDefault()
     create.mutate(
-      { title: title || undefined, prompt: prompt || undefined },
+      { title: title || undefined, prompt: prompt || undefined, attachments: att.ids },
       { onSuccess: ({ session }) => navigate(sessionPath(site, session.id)) },
     )
   }
   return (
-    <form className="panel stack" onSubmit={submit}>
+    <form className="panel stack" onSubmit={submit} onDrop={att.onDrop} onDragOver={att.onDragOver}>
       <h2>Suggest a change</h2>
       <input className="input" placeholder="Title (optional)" value={title} onChange={e => setTitle(e.target.value)} maxLength={200} />
       <textarea
@@ -76,13 +78,16 @@ function NewSession({ site }: { site: string }) {
         placeholder="What should change? e.g. “Add the March 14 cleanup to the events page”"
         value={prompt}
         onChange={e => setPrompt(e.target.value)}
+        onPaste={att.onPaste}
         rows={4}
         maxLength={20_000}
       />
+      <PendingAttachments att={att} />
       <div className="row">
-        <button className="button primary" type="submit" disabled={create.isPending || !prompt.trim()}>
+        <button className="button primary" type="submit" disabled={create.isPending || att.busy || !prompt.trim()}>
           {create.isPending ? 'Starting…' : 'Start a session'}
         </button>
+        <AttachButton att={att} />
         {create.error && <span className="error">{create.error.message}</span>}
       </div>
     </form>

@@ -9,6 +9,7 @@ import type { MisConfig } from '../config'
 import { subjectOf } from '../github'
 import { invalidScopes, isAdmin, roleFor } from '../scopes'
 import type { Members, Meta, SiteSummary } from '../types'
+import { MAX_ATTACHMENTS, MAX_UPLOAD_BYTES, UPLOAD_TYPES, UPLOADS_PER_DAY, uploadName } from '../uploads'
 import { devSignInEnabled, mailer } from './auth'
 import type { Gate } from './auth'
 import type { Env } from './env'
@@ -62,6 +63,13 @@ async function route(req: Request, env: Env, config: MisConfig, gate: Gate, url:
     return members(req, config, env, member, path.slice('/api/members'.length))
   }
 
+  const up = path.match(/^\/api\/sites\/([^/]+)\/uploads(?:\/([^/]+))?$/)
+  if (up) {
+    const s = siteSummary(config, decodeURIComponent(up[1]), member)
+    if (!s) return json({ error: 'not found' }, 404)
+    return uploads(req, env, s, member, up[2] ? decodeURIComponent(up[2]) : null)
+  }
+
   const m = path.match(/^\/api\/sites\/([^/]+)(\/sessions(?:\/([^/]+)(\/run|\/messages)?)?)?$/)
   const summary = m && siteSummary(config, decodeURIComponent(m[1]), member)
   if (!m || !summary) return json({ error: 'not found' }, 404)
@@ -79,6 +87,8 @@ async function route(req: Request, env: Env, config: MisConfig, gate: Gate, url:
     // Untitled, a session is named by its request's first line, as its commits and PR are.
     const title = optString(body, 'title', MAX_TITLE) ?? (prompt ? subjectOf(prompt) : null)
     const proposalId = optString(body, 'proposalId', 64)
+    const attachments = await db.attachable(attachmentIds(body), site, member.email)
+    if (!attachments) return json({ error: NOT_ATTACHABLE }, 400)
     if (!proposalId) {
       const since = Math.floor(Date.now() / 1000) - DAY_S
       const limit = config.sites[site].limits.proposalsPerDay
@@ -87,7 +97,7 @@ async function route(req: Request, env: Env, config: MisConfig, gate: Gate, url:
     } else if (!(await db.getProposal(proposalId, site, viewer))) {
       return json({ error: 'no such proposal' }, 404)
     }
-    const created = await db.createSession({ site, viewer, title, prompt, proposalId: proposalId ?? undefined })
+    const created = await db.createSession({ site, viewer, title, prompt, attachments, proposalId: proposalId ?? undefined })
     return json(created, 201)
   }
 
@@ -110,9 +120,12 @@ async function route(req: Request, env: Env, config: MisConfig, gate: Gate, url:
     }
 
     if (m[4] === '/messages') {
-      const text = optString(await jsonBody(req), 'text', MAX_PROMPT)
-      if (!text) return json({ error: 'text is required' }, 400)
-      const at = await db.addMessage(session.id, member.email, text)
+      const body = await jsonBody(req)
+      const text = optString(body, 'text', MAX_PROMPT)
+      const attachments = await db.attachable(attachmentIds(body), site, member.email)
+      if (!attachments) return json({ error: NOT_ATTACHABLE }, 400)
+      if (!text && !attachments.length) return json({ error: 'text is required' }, 400)
+      const at = await db.addMessage(session.id, member.email, text ?? '', attachments)
       // A started session takes it up; one not yet started gets it with its first turn.
       const status = session.lifecycle === 'created' ? null : await runner()
       return json({ ...at, status }, 201)
@@ -135,6 +148,69 @@ async function route(req: Request, env: Env, config: MisConfig, gate: Gate, url:
     return json({ site: summary, session, proposal, journal, events })
   }
 
+  return json({ error: 'not found' }, 404)
+}
+
+const NOT_ATTACHABLE = 'attachments must be your own uploads to this site, each attached once'
+
+/** A message's `attachments`: upload ids. */
+function attachmentIds(body: Record<string, unknown>): string[] {
+  const v = body.attachments
+  if (v === undefined || v === null) return []
+  if (!Array.isArray(v) || !v.every(x => typeof x === 'string' && x.length <= 64)) throw new HttpError(400, 'attachments must be a list of upload ids')
+  if (v.length > MAX_ATTACHMENTS) throw new HttpError(400, `at most ${MAX_ATTACHMENTS} attachments to a message`)
+  return v as string[]
+}
+
+/** Each type's leading bytes: an upload is served as the type it was sent as, so it must be one. */
+const MAGIC: Record<string, (b: Uint8Array) => boolean> = {
+  'image/jpeg': b => b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff,
+  'image/png': b => [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a].every((x, i) => b[i] === x),
+  'image/gif': b => new TextDecoder().decode(b.subarray(0, 4)) === 'GIF8',
+  'image/webp': b => new TextDecoder().decode(b.subarray(0, 4)) === 'RIFF' && new TextDecoder().decode(b.subarray(8, 12)) === 'WEBP',
+  'application/pdf': b => new TextDecoder().decode(b.subarray(0, 5)) === '%PDF-',
+}
+
+/**
+ * `POST /api/sites/<site>/uploads`: the file is the body, its type the content type (which a cross-site form can't
+ * send without a CORS preflight), its name `x-file-name` (URI-encoded). `GET …/uploads/<id>`: the file, for its
+ * uploader and whoever may see the session it's attached to.
+ */
+async function uploads(req: Request, env: Env, site: SiteSummary, member: Member, id: string | null): Promise<Response> {
+  const db = store(env.DB)
+  if (!id && req.method === 'POST') {
+    const type = (req.headers.get('content-type') ?? '').split(';')[0].trim().toLowerCase()
+    if (!UPLOAD_TYPES[type]) return json({ error: 'only JPEG, PNG, WebP or GIF images and PDFs can be attached' }, 415)
+    const tooLarge = json({ error: `files can be at most ${(MAX_UPLOAD_BYTES / 1e6).toFixed(1)} MB` }, 413)
+    if (Number(req.headers.get('content-length') ?? 0) > MAX_UPLOAD_BYTES) return tooLarge
+    const data = new Uint8Array(await req.arrayBuffer())
+    if (data.byteLength > MAX_UPLOAD_BYTES) return tooLarge
+    if (!MAGIC[type](data)) return json({ error: `the file isn't a ${UPLOAD_TYPES[type].slice(1).toUpperCase()}` }, 415)
+    if ((await db.countUploadsSince(site.id, member.email, Math.floor(Date.now() / 1000) - DAY_S)) >= UPLOADS_PER_DAY)
+      return json({ error: `at most ${UPLOADS_PER_DAY} uploads per day on this site` }, 429)
+    let name = ''
+    try {
+      name = decodeURIComponent(req.headers.get('x-file-name') ?? '')
+    } catch {
+      // Not URI-encoded: `uploadName` falls back to "upload".
+    }
+    return json(await db.addUpload({ site: site.id, member: member.email, name: uploadName(name, type), type, data }), 201)
+  }
+  if (id && req.method === 'GET') {
+    const u = await db.uploadInfo(id, site.id)
+    const viewer: Viewer = { email: member.email, publisher: site.role === 'approve' }
+    const visible = u && (u.member === member.email || (u.sessionId && (await db.getSession(u.sessionId, site.id, viewer))))
+    if (!u || !visible) return json({ error: 'not found' }, 404)
+    return new Response(await db.uploadData(id), {
+      headers: {
+        'content-type': u.type,
+        'content-disposition': `inline; filename="${u.name}"`,
+        'cache-control': 'private, max-age=86400',
+        'x-content-type-options': 'nosniff',
+        'content-security-policy': "default-src 'none'; sandbox",
+      },
+    })
+  }
   return json({ error: 'not found' }, 404)
 }
 

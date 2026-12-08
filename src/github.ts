@@ -6,6 +6,7 @@
  * Until the GitHub App (slice 4), the credential is a token with Contents and Pull requests write on the site's
  * private repo (`GITHUB_TOKEN`); its owner is the commits' committer. With the App, the App is.
  */
+import { base64 } from './base64'
 import type { Change } from './changes'
 
 const API = 'https://api.github.com'
@@ -56,12 +57,6 @@ export function gitHub(token: string, fetcher: Fetch = r => fetch(r)): GitHub {
       return (text ? JSON.parse(text) : null) as T
     },
   }
-}
-
-function base64(bytes: Uint8Array): string {
-  let s = ''
-  for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode(...bytes.subarray(i, i + 0x8000))
-  return btoa(s)
 }
 
 export interface Identity {

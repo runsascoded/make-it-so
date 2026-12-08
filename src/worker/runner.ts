@@ -15,7 +15,7 @@ import type { Change } from '../changes'
 import type { MisConfig, SiteConfig } from '../config'
 import { commitChanges, commitIdentity, gitHub, GitHubError, openPullRequest, subjectOf } from '../github'
 import { previewUrl } from '../previews'
-import { collect, judgedDraft, poll, prepare, restartNote, restore, SandboxError, startTurn } from '../runner/core'
+import { collect, judgedDraft, placeUploads, poll, prepare, restartNote, restore, SandboxError, startTurn } from '../runner/core'
 import type { Judged } from '../runner/core'
 import type { Draft } from '../runner/events'
 import { containerSandbox } from '../runner/sandbox'
@@ -135,6 +135,10 @@ export function runnerClass(config: MisConfig) {
           return
         }
         let content = claimed.content
+        if (claimed.attachments.length) {
+          const files = await Promise.all(claimed.attachments.map(async a => ({ name: a.name, type: a.type, data: await db.uploadData(a.id) })))
+          content = [...content, ...(await placeUploads(sb, turn, files))]
+        }
         if (s.restarted && s.turnsRun > 0) {
           const earlier = await Promise.all(Array.from({ length: s.turnsRun }, (_, i) => db.turnRequest(id, i + 1)))
           content = [{ type: 'text', text: restartNote(s.init.branch, earlier) }, ...content]

@@ -1,7 +1,9 @@
 import { Fragment, useState } from 'react'
 import type { FormEvent, ReactNode } from 'react'
 import type { Block, ProposalEvent, Session } from '../types'
+import type { Attachment } from '../uploads'
 import { ApiError, useRunSession, useSendMessage, useSession } from './api'
+import { AttachButton, AttachmentList, PendingAttachments, useAttachments } from './Attach'
 import { NotFound } from './App'
 import { Link, sitePath } from './router'
 import { When } from './Tip'
@@ -37,6 +39,7 @@ function prOf(events: ProposalEvent[]): { number: number; url: string } | null {
 
 interface Body {
   text?: unknown
+  attachments?: Attachment[]
   tool?: unknown
   result?: unknown
   isError?: unknown
@@ -50,7 +53,7 @@ const text = (b: Block) => {
 }
 
 /** A tool's output, folded: it's long, and mostly for checking the agent's work. */
-function JournalBlock({ b }: { b: Block }) {
+function JournalBlock({ site, b }: { site: string; b: Block }) {
   const body = bodyOf(b)
   if (b.kind === 'tool' && typeof body.result === 'string')
     return (
@@ -68,7 +71,8 @@ function JournalBlock({ b }: { b: Block }) {
       <div className="meta muted">
         {b.kind === 'user' ? b.author : b.kind === 'agent' ? 'Agent' : 'make-it-so'} · <When t={b.createdAt} />
       </div>
-      <div className="text">{b.kind === 'user' ? text(b) : <Linked text={text(b)} />}</div>
+      {(b.kind !== 'user' || text(b)) && <div className="text">{b.kind === 'user' ? text(b) : <Linked text={text(b)} />}</div>}
+      {b.kind === 'user' && body.attachments?.length ? <AttachmentList site={site} attachments={body.attachments} /> : null}
     </li>
   )
 }
@@ -91,15 +95,25 @@ const FINISHED: Session['lifecycle'][] = ['done', 'error', 'archived']
 function Controls({ site, session, journal }: { site: string; session: Session; journal: Block[] }) {
   const run = useRunSession(site, session.id)
   const send = useSendMessage(site, session.id)
+  const att = useAttachments(site)
   const [draft, setDraft] = useState('')
   const queued = journal.some(b => b.kind === 'user')
   const submit = (e: FormEvent) => {
     e.preventDefault()
-    send.mutate(draft, { onSuccess: () => setDraft('') })
+    send.mutate(
+      { text: draft, attachments: att.ids },
+      {
+        onSuccess: () => {
+          setDraft('')
+          att.clear()
+        },
+      },
+    )
   }
   return (
-    <form className="panel stack" onSubmit={submit}>
+    <form className="panel stack" onSubmit={submit} onDrop={att.onDrop} onDragOver={att.onDragOver}>
       <textarea
+        onPaste={att.onPaste}
         className="input"
         placeholder={session.lifecycle === 'created' ? 'Add to the request before starting' : 'Reply to the agent, or ask for more changes'}
         value={draft}
@@ -107,10 +121,12 @@ function Controls({ site, session, journal }: { site: string; session: Session; 
         rows={3}
         maxLength={20_000}
       />
+      <PendingAttachments att={att} />
       <div className="row">
-        <button className="button" type="submit" disabled={send.isPending || !draft.trim()}>
+        <button className="button" type="submit" disabled={send.isPending || att.busy || !(draft.trim() || att.ids.length)}>
           {send.isPending ? 'Sending…' : 'Send'}
         </button>
+        <AttachButton att={att} />
         {session.lifecycle === 'created' && (
           <button className="button primary" type="button" disabled={run.isPending || !queued} onClick={() => run.mutate()}>
             {run.isPending ? 'Starting…' : 'Start the agent'}
@@ -161,7 +177,7 @@ export function SessionPage({ site, id, me }: { site: string; id: string; me: st
         <p className="muted">No messages yet.</p>
       ) : (
         <ol className="journal">
-          {journal.map(b => <JournalBlock key={`${b.turn}.${b.seq}`} b={b} />)}
+          {journal.map(b => <JournalBlock key={`${b.turn}.${b.seq}`} site={site} b={b} />)}
         </ol>
       )}
       {/* Progress and prompts; a failure is already in the chat. */}

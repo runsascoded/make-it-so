@@ -81,7 +81,7 @@ beforeAll(async () => {
 })
 
 beforeEach(async () => {
-  await env.DB.batch(['usage', 'proposal_events', 'journal', 'sessions', 'proposals'].map(t => env.DB.prepare(`DELETE FROM ${t}`)))
+  await env.DB.batch(['uploads', 'usage', 'proposal_events', 'journal', 'sessions', 'proposals'].map(t => env.DB.prepare(`DELETE FROM ${t}`)))
   await env.AUTH_DB.batch(['allowed_emails', 'pending_auth'].map(t => env.AUTH_DB.prepare(`DELETE FROM ${t}`)))
 })
 
@@ -414,6 +414,7 @@ describe('sites and sessions', () => {
         { type: 'text', text: 'Add the March cleanup' },
         { type: 'text', text: 'On the events page' },
       ],
+      attachments: [],
       nextSeq: 3,
     }
     expect(await db.claimTurn(id, 1)).toEqual(claimed)
@@ -459,5 +460,86 @@ describe('sites and sessions', () => {
       [1, 0, 'user', { text: 'Add the March cleanup' }],
       [1, 1, 'status', { text: `The sandbox failed: ${message}`, status: 'error' }],
     ])
+  })
+})
+
+const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3])
+const JPEG = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 4, 5])
+
+async function upload(cookie: string, data: Uint8Array<ArrayBuffer>, type: string, name?: string, site = 'www') {
+  const headers = new Headers({ cookie, 'content-type': type })
+  if (name !== undefined) headers.set('x-file-name', encodeURIComponent(name))
+  const ctx = createExecutionContext()
+  const res = await createApp(CONFIG).fetch(
+    new Request(`${ORIGIN}/api/sites/${site}/uploads`, { method: 'POST', headers, body: data }),
+    env as unknown as Env,
+    ctx,
+  )
+  await waitOnExecutionContext(ctx)
+  return { status: res.status, body: await res.json<any>() }
+}
+
+describe('attachments', () => {
+  it('serves an upload to its uploader, then to whoever may see the session it is attached to', async () => {
+    await allow(ED, ['www:propose'])
+    await allow(ED2, ['www:propose'])
+    await allow(PUB, ['www:approve'])
+    const [ed, ed2, pub] = [await signIn(ED), await signIn(ED2), await signIn(PUB)]
+    const up = await upload(ed, PNG, 'image/png', 'Trail photos/My Photo (1).PNG')
+    expect(up).toEqual({ status: 201, body: { id: up.body.id, name: 'My-Photo-1.png', type: 'image/png', size: 11 } })
+    const get = async (cookie: string) => {
+      const res = await call(`/api/sites/www/uploads/${up.body.id}`, { cookie })
+      if (res.status !== 200) return res.status
+      return [new Uint8Array(await res.arrayBuffer()), ...['content-type', 'content-disposition', 'content-security-policy'].map(h => res.headers.get(h))]
+    }
+    const served = [PNG, 'image/png', 'inline; filename="My-Photo-1.png"', "default-src 'none'; sandbox"]
+    expect([await get(ed), await get(ed2), await get(pub)]).toEqual([served, 404, 404])
+
+    const created = await json('/api/sites/www/sessions', { method: 'POST', body: { prompt: 'Add this', attachments: [up.body.id] }, cookie: ed })
+    expect(created.status).toBe(201)
+    const id = created.body.session.id
+    expect([await get(ed), await get(ed2), await get(pub)]).toEqual([served, 404, served])
+    // Nor is it reachable through another site's path.
+    expect((await call(`/api/sites/events/uploads/${up.body.id}`, { cookie: await signIn(ADMIN) })).status).toBe(404)
+
+    // An upload is attached once, by its uploader.
+    const second = await upload(ed, JPEG, 'image/jpeg')
+    const say = (body: unknown, cookie = ed) => json(`/api/sites/www/sessions/${id}/messages`, { method: 'POST', body, cookie })
+    const refused = { status: 400, body: { error: 'attachments must be your own uploads to this site, each attached once' } }
+    expect(await say({ text: 'again', attachments: [up.body.id] })).toEqual(refused)
+    expect(await say({ text: 'twice', attachments: [second.body.id, second.body.id] })).toEqual(refused)
+    expect(await say({ attachments: 'x' })).toEqual({ status: 400, body: { error: 'attachments must be a list of upload ids' } })
+    expect(await say({ attachments: [] })).toEqual({ status: 400, body: { error: 'text is required' } })
+    expect(await say({ attachments: [second.body.id] })).toEqual({ status: 201, body: { turn: 1, seq: 1, status: null } })
+
+    const att = (u: { body: { id: string; name: string; type: string; size: number } }) => u.body
+    expect(second.body).toEqual({ id: second.body.id, name: 'upload.jpg', type: 'image/jpeg', size: 6 })
+    expect(await store(env.DB).claimTurn(id, 1)).toEqual({
+      content: [{ type: 'text', text: 'Add this' }],
+      attachments: [att(up), att(second)],
+      nextSeq: 3,
+    })
+    const journal = (await json(`/api/sites/www/sessions/${id}`, { cookie: ed })).body.journal
+    expect(journal.map((b: { kind: string; body: unknown }) => [b.kind, b.body])).toEqual([
+      ['user', { text: 'Add this', attachments: [att(up)] }],
+      ['user', { text: '', attachments: [att(second)] }],
+      ['status', { text: 'The agent is working on it.', status: 'working' }],
+    ])
+    expect(await say({ text: 'mine?', attachments: [second.body.id] }, ed2)).toEqual({ status: 404, body: { error: 'not found' } })
+  })
+
+  it('takes only images and PDFs that are what they say, and not too large', async () => {
+    await allow(ED, ['www:propose'])
+    const ed = await signIn(ED)
+    const types = { status: 415, body: { error: 'only JPEG, PNG, WebP or GIF images and PDFs can be attached' } }
+    expect(await upload(ed, new TextEncoder().encode('<svg/>'), 'image/svg+xml')).toEqual(types)
+    expect(await upload(ed, new TextEncoder().encode('<p>'), 'text/html')).toEqual(types)
+    expect(await upload(ed, JPEG, 'image/png')).toEqual({ status: 415, body: { error: "the file isn't a PNG" } })
+    const big = new Uint8Array(1_900_001)
+    big.set(JPEG)
+    expect(await upload(ed, big, 'image/jpeg')).toEqual({ status: 413, body: { error: 'files can be at most 1.9 MB' } })
+    const pdf = await upload(ed, new TextEncoder().encode('%PDF-1.7\n'), 'application/pdf', 'Board minutes.pdf')
+    expect(pdf).toEqual({ status: 201, body: { id: pdf.body.id, name: 'Board-minutes.pdf', type: 'application/pdf', size: 9 } })
+    expect((await upload(ed, PNG, 'image/png', 'x', 'events')).status).toBe(404)
   })
 })

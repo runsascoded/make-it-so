@@ -1,5 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import type { Block, Members, Meta, Proposal, ProposalEvent, Session, SiteSummary } from '../types'
+import type { Attachment } from '../uploads'
 
 export class ApiError extends Error {
   constructor(
@@ -21,6 +22,23 @@ async function call<T>(path: string, init?: { method: string; body?: unknown }):
   if (!res.ok) throw new ApiError(res.status, (data as { error?: string } | null)?.error ?? `${res.status} ${res.statusText}`)
   return data as T
 }
+
+const errorOf = async (res: Response) =>
+  new ApiError(res.status, ((await res.json().catch(() => null)) as { error?: string } | null)?.error ?? `${res.status} ${res.statusText}`)
+
+/** Upload a file to attach to a message: the body is the file itself. */
+export async function uploadFile(site: string, blob: Blob, name: string, type: string): Promise<Attachment> {
+  const res = await fetch(`/api/sites/${encodeURIComponent(site)}/uploads`, {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers: { 'content-type': type, 'x-file-name': encodeURIComponent(name) },
+    body: blob,
+  })
+  if (!res.ok) throw await errorOf(res)
+  return (await res.json()) as Attachment
+}
+
+export const uploadUrl = (site: string, id: string) => `/api/sites/${encodeURIComponent(site)}/uploads/${encodeURIComponent(id)}`
 
 export const useMeta = () => useQuery({ queryKey: ['meta'], queryFn: () => call<Meta>('/api/meta'), staleTime: Infinity })
 
@@ -69,7 +87,8 @@ export function useRunSession(site: string, id: string) {
 export function useSendMessage(site: string, id: string) {
   const qc = useQueryClient()
   return useMutation({
-    mutationFn: (text: string) => call<{ turn: number; seq: number }>(`${sessionUrl(site, id)}/messages`, { method: 'POST', body: { text } }),
+    mutationFn: (body: { text: string; attachments: string[] }) =>
+      call<{ turn: number; seq: number }>(`${sessionUrl(site, id)}/messages`, { method: 'POST', body }),
     onSuccess: () => qc.invalidateQueries({ queryKey: ['session', site, id] }),
   })
 }
@@ -77,7 +96,7 @@ export function useSendMessage(site: string, id: string) {
 export function useCreateSession(site: string) {
   const qc = useQueryClient()
   return useMutation({
-    mutationFn: (body: { title?: string; prompt?: string; proposalId?: string }) =>
+    mutationFn: (body: { title?: string; prompt?: string; proposalId?: string; attachments?: string[] }) =>
       call<{ session: Session; proposal: Proposal }>(`/api/sites/${encodeURIComponent(site)}/sessions`, { method: 'POST', body }),
     onSuccess: () => qc.invalidateQueries({ queryKey: ['site', site] }),
   })
