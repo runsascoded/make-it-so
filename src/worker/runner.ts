@@ -52,6 +52,8 @@ interface State {
 const POLL_MS = 1_000
 const IDLE_MS = 30 * 60_000
 const READY_TRIES = 60
+/** A kept file's parts, under SQLite's 2 MB row limit. */
+const PART_BYTES = 1 << 20
 /** A sandbox that keeps stopping isn't restarted forever. */
 const MAX_RESTARTS = 5
 /** True once the entrypoint has added the interception CA to the system bundle (or found none to add). */
@@ -306,21 +308,51 @@ export function runnerClass(config: MisConfig) {
     }
 
     /** The latest accepted change set (`keep`). */
-    private kept(): Change[] {
-      const sql = this.ctx.storage.sql
-      sql.exec('CREATE TABLE IF NOT EXISTS changes (path TEXT PRIMARY KEY, content BLOB)')
-      return sql
-        .exec<{ path: string; content: ArrayBuffer | null }>('SELECT path, content FROM changes ORDER BY path')
+    kept(): Change[] {
+      const sql = this.changesTable()
+      const parts = sql
+        .exec<{ path: string; part: number; content: ArrayBuffer | null }>('SELECT path, part, content FROM kept_changes ORDER BY path, part')
         .toArray()
-        .map(r => ({ path: r.path, content: r.content === null ? null : new Uint8Array(r.content) }))
+      const files = new Map<string, Uint8Array[] | null>()
+      for (const r of parts) {
+        if (r.content === null) files.set(r.path, null)
+        else files.set(r.path, [...(files.get(r.path) ?? []), new Uint8Array(r.content)])
+      }
+      return [...files].map(([path, chunks]) => {
+        if (chunks === null) return { path, content: null }
+        const content = new Uint8Array(chunks.reduce((n, c) => n + c.length, 0))
+        let at = 0
+        for (const c of chunks) {
+          content.set(c, at)
+          at += c.length
+        }
+        return { path, content }
+      })
     }
 
-    /** The latest judged change set, replacing the previous one; empty when the agent's work was refused. */
-    private keep(j: Judged) {
+    /**
+     * Keep the latest judged change set, replacing the previous one; empty when the agent's work was refused. Files
+     * are stored in parts, since a SQLite row holds at most 2 MB and a change set's files up to 10 MiB.
+     */
+    keep(j: Judged) {
+      const sql = this.changesTable()
+      sql.exec('DELETE FROM kept_changes')
+      for (const c of j.changes ?? []) {
+        if (c.content === null) {
+          sql.exec('INSERT INTO kept_changes (path, part, content) VALUES (?, 0, NULL)', c.path)
+          continue
+        }
+        for (let at = 0, part = 0; part === 0 || at < c.content.length; at += PART_BYTES, part++) {
+          const chunk = c.content.slice(at, at + PART_BYTES)
+          sql.exec('INSERT INTO kept_changes (path, part, content) VALUES (?, ?, ?)', c.path, part, chunk.buffer)
+        }
+      }
+    }
+
+    private changesTable() {
       const sql = this.ctx.storage.sql
-      sql.exec('CREATE TABLE IF NOT EXISTS changes (path TEXT PRIMARY KEY, content BLOB)')
-      sql.exec('DELETE FROM changes')
-      for (const c of j.changes ?? []) sql.exec('INSERT INTO changes (path, content) VALUES (?, ?)', c.path, c.content)
+      sql.exec('CREATE TABLE IF NOT EXISTS kept_changes (path TEXT NOT NULL, part INTEGER NOT NULL, content BLOB, PRIMARY KEY (path, part))')
+      return sql
     }
 
     private async fail(s: State, e: unknown) {
