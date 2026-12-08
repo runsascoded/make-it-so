@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import epcConfig from '../deployments/epc/make-it-so.jsonc?raw'
+import hccsConfig from '../deployments/hccs/make-it-so.jsonc?raw'
 import devConfig from '../dev/make-it-so.jsonc?raw'
 import { ConfigError, parseConfig, validateConfig } from '../src/config'
 
@@ -89,6 +90,35 @@ describe('parseConfig', () => {
         limits: { proposalsPerDay: 10, usdPerDay: 10 },
       },
       "You edit the Embankment Preservation Coalition's website, embankment.org, for its board and volunteers",
+    ])
+  })
+
+  it("parses HCCS's deployment", () => {
+    const { sites, ...rest } = parseConfig(hccsConfig)
+    const { prompt, ...www } = sites.www
+    expect([rest, Object.keys(sites), www, prompt.split('. ')[0]]).toEqual([
+      { org: 'Hudson County Complete Streets', admins: ['ryanw@hudcostreets.org'], loginHost: null },
+      ['www'],
+      {
+        name: 'Hudson County Complete Streets website',
+        url: 'https://hudcostreets.org',
+        repos: { private: 'hudcostreets/www-dev', public: 'hudcostreets/www' },
+        base: 'main',
+        editable: [
+          { prefix: 'pages/', ext: ['.ts', '.tsx', '.css', '.scss'] },
+          { prefix: 'components/', ext: ['.ts', '.tsx', '.css', '.scss'] },
+          { prefix: 'styles/', ext: ['.scss'] },
+          { prefix: 'public/images/', ext: ['.jpg', '.jpeg', '.png', '.webp', '.gif', '.avif'] },
+          { prefix: 'public/docs/', ext: ['.pdf'] },
+          { prefix: 'content/', ext: ['.md'] },
+        ],
+        commands: { install: 'pnpm install', dev: 'pnpm dev', build: 'pnpm build', test: 'pnpm test' },
+        preview: 'github-actions',
+        previewHost: 'hccs-www-preview.hccs-ctbk.workers.dev',
+        model: 'claude-opus-5-5',
+        limits: { proposalsPerDay: 10, usdPerDay: 10 },
+      },
+      "You edit Hudson County Complete Streets' website for its members",
     ])
   })
 
