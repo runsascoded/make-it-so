@@ -25,10 +25,11 @@ describe('previews', () => {
     expect(['mis/abc123', 'Feature_X', '--a//b--', 'builds-check'].map(branchAlias)).toEqual(['mis-abc123', 'feature-x', 'a-b', 'builds-check'])
   })
 
-  it("name a branch's preview on the site's preview Worker", () => {
-    expect(previewUrl(site({ previewHost: 'epc-www-preview.ryan-b49.workers.dev' }), 'mis/k3x9q0zq2m')).toBe(
-      'https://mis-k3x9q0zq2m-epc-www-preview.ryan-b49.workers.dev/',
-    )
+  it("name a branch's preview on the site's preview Worker, built by Workers Builds or GitHub Actions", () => {
+    expect([
+      previewUrl(site({ previewHost: 'epc-www-preview.ryan-b49.workers.dev' }), 'mis/k3x9q0zq2m'),
+      previewUrl(site({ preview: 'github-actions', previewHost: 'hccs-www-preview.hccs-ctbk.workers.dev' }), 'mis/k3x9q0zq2m'),
+    ]).toEqual(['https://mis-k3x9q0zq2m-epc-www-preview.ryan-b49.workers.dev/', 'https://mis-k3x9q0zq2m-hccs-www-preview.hccs-ctbk.workers.dev/'])
   })
 
   it("name none without a preview host, or for an alias wrangler would truncate or refuse", () => {

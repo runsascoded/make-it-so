@@ -145,16 +145,19 @@ describe('parseConfig', () => {
       'sites.www.editable[1].prefix: expected a relative directory ending in "/", with no hidden or ".." segments',
       "sites.www.editable[1].ext[0]: .svg is never editable: SVG and HTML can run script on the site's origin",
       'sites.www.commands.dev: expected a non-empty string',
-      'sites.www.preview: expected one of workers-builds, pages',
+      'sites.www.preview: expected one of workers-builds, github-actions, pages',
       'sites.www.previewHost: doesn\'t match /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z]{2,}$/',
       "sites.www.model: make-it-so has no price for gpt-5, so it can't meter it",
       'sites.www.limits.proposalsPerDay: expected a positive integer',
       'sites.www.limits.usdPerDay: expected a positive number of US dollars',
     ])
   })
-  it('takes a preview host only for Workers Builds previews', () => {
-    expect(problems({ org: 'O', admins: [], sites: { www: { ...site, previewHost: 'site-preview.acct.workers.dev' } } })).toEqual([
-      'sites.www.previewHost: only applies to "preview": "workers-builds"',
+  it("takes a preview host only for a preview Worker's previews", () => {
+    const raw = (preview: string) => ({ org: 'O', admins: [], sites: { www: { ...site, preview, previewHost: 'site-preview.acct.workers.dev' } } })
+    expect(problems(raw('pages'))).toEqual(['sites.www.previewHost: only applies to previews of a Worker ("workers-builds" or "github-actions")'])
+    expect(['github-actions', 'workers-builds'].map(p => validateConfig(raw(p)).sites.www.previewHost)).toEqual([
+      'site-preview.acct.workers.dev',
+      'site-preview.acct.workers.dev',
     ])
   })
 })

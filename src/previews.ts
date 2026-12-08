@@ -1,6 +1,9 @@
 /**
- * Where a proposal's preview is, for sites whose preview Worker is built by Workers Builds: each branch gets a
- * preview alias, `<alias>-<worker>.<subdomain>.workers.dev`.
+ * Where a proposal's preview is, for sites with a preview Worker whose versions are aliased by branch:
+ * `<alias>-<worker>.<subdomain>.workers.dev`. Workers Builds names the alias with wrangler's rule (`branchAlias`); a
+ * GitHub Actions deploy names it itself. HCCS's (lowercase, other characters to dashes, squeezed, at most 40
+ * characters, starting with a letter) agrees with wrangler's on make-it-so's `mis/<id>` branches, the only ones
+ * make-it-so names previews for.
  */
 import type { SiteConfig } from './config'
 
@@ -22,7 +25,7 @@ export function branchAlias(branch: string): string {
  * wrangler would truncate with a hash or refuse (make-it-so's own `mis/<id>` branches never are).
  */
 export function previewUrl(site: SiteConfig, branch: string): string | null {
-  if (site.preview !== 'workers-builds' || !site.previewHost) return null
+  if (site.preview === 'pages' || !site.previewHost) return null
   const alias = branchAlias(branch)
   const worker = site.previewHost.split('.')[0]
   if (!ALIAS.test(alias) || alias.length + 1 + worker.length > MAX_LABEL) return null
