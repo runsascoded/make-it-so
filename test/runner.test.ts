@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { validateConfig } from '../src/config'
-import { collect, judgedDraft, MIS_DIR, poll, prepare, READ_MAX, SandboxError, startTurn, systemPrompt, turnInput } from '../src/runner/core'
+import { collect, judgedDraft, MIS_DIR, poll, prepare, READ_MAX, restartNote, restore, SandboxError, startTurn, systemPrompt, turnInput } from '../src/runner/core'
 import { blocksFor, completeLines, SITE_DIR, toolSummary } from '../src/runner/events'
 import type { ExecResult, RunOptions, Sandbox } from '../src/runner/sandbox'
 
@@ -94,6 +94,45 @@ describe('preparing the checkout', () => {
       { argv: ['git', '-C', SITE_DIR, 'switch', '--quiet', '-c', 'mis/abc'] },
       { argv: ['git', '-C', SITE_DIR, 'rev-parse', 'HEAD'] },
       { argv: ['sh', '-lc', 'pnpm install --frozen-lockfile'], cwd: SITE_DIR },
+    ])
+  })
+
+  it("continues a proposal from its branch, as make-it-so last committed it", async () => {
+    const sb = new FakeSandbox({
+      ...script,
+      [`git -C ${SITE_DIR} fetch --quiet origin refs/heads/mis/abc`]: ok(),
+      [`git -C ${SITE_DIR} switch --quiet -c mis/abc FETCH_HEAD`]: ok(),
+    })
+    expect(await prepare(sb, SITE, 'mis/abc', true)).toBe(BASE)
+    expect(sb.calls.map(c => c.argv.join(' '))).toEqual([
+      `rm -rf ${SITE_DIR}`,
+      clone,
+      `git -C ${SITE_DIR} fetch --quiet origin refs/heads/mis/abc`,
+      `git -C ${SITE_DIR} switch --quiet -c mis/abc FETCH_HEAD`,
+      `git -C ${SITE_DIR} rev-parse HEAD`,
+      'sh -lc pnpm install --frozen-lockfile',
+    ])
+  })
+
+  it('puts a kept change set back into a fresh checkout', async () => {
+    const sb = new FakeSandbox({
+      [`sh -c mkdir -p "$(dirname "$1")" && cat > "$1" sh ${SITE_DIR}/pages/new/events.tsx`]: ok(),
+      [`rm -f -- ${SITE_DIR}/pages/old.tsx`]: ok(),
+    })
+    await restore(sb, [
+      { path: 'pages/new/events.tsx', content: enc('export {}\n') },
+      { path: 'pages/old.tsx', content: null },
+    ])
+    expect(sb.calls).toEqual([
+      { argv: ['sh', '-c', 'mkdir -p "$(dirname "$1")" && cat > "$1"', 'sh', `${SITE_DIR}/pages/new/events.tsx`], stdin: 'export {}\n' },
+      { argv: ['rm', '-f', '--', `${SITE_DIR}/pages/old.tsx`] },
+    ])
+  })
+
+  it("tells a restarted agent what it's missing", () => {
+    expect([restartNote('mis/abc', ['Add the March\n  cleanup', 'Move it up']), restartNote('mis/abc', [])]).toEqual([
+      "make-it-so restarted your sandbox, so you don't have this session's earlier conversation. The checkout (mis/abc) has the changes from it.\n\nThe member's earlier requests, oldest first:\n- Add the March cleanup\n- Move it up\n\nTheir new message follows.",
+      "make-it-so restarted your sandbox, so you don't have this session's earlier conversation. The checkout (mis/abc) has the changes from it.\n\nTheir new message follows.",
     ])
   })
 

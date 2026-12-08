@@ -4,6 +4,9 @@
  *
  *   starting → (check out, install) → ready → (the next user message) → turn → (agent exits; judge) → ready …
  *
+ * A sandbox that stopped (its idle timeout, or a crash) is restarted from the proposal's branch with the kept change
+ * set, as a new Claude Code process; an interrupted turn runs again.
+ *
  * The journal and the session row live in D1, as the API reads them. Each judged change set is kept here, and, with
  * GitHub access, committed to the proposal's branch, whose PR opens with the first commit.
  */
@@ -12,7 +15,7 @@ import type { Change } from '../changes'
 import type { MisConfig, SiteConfig } from '../config'
 import { commitChanges, commitIdentity, gitHub, GitHubError, openPullRequest, subjectOf } from '../github'
 import { previewUrl } from '../previews'
-import { collect, judgedDraft, poll, prepare, SandboxError, startTurn } from '../runner/core'
+import { collect, judgedDraft, poll, prepare, restartNote, restore, SandboxError, startTurn } from '../runner/core'
 import type { Judged } from '../runner/core'
 import type { Draft } from '../runner/events'
 import { containerSandbox } from '../runner/sandbox'
@@ -32,17 +35,25 @@ export interface RunnerInit {
 
 interface State {
   init: RunnerInit
-  /** Claude Code's own session id, so later turns `--resume` the conversation. */
+  /** Claude Code's own session id, so later turns `--resume` the conversation; a new one after a restart. */
   claudeSession: string
   phase: 'starting' | 'ready' | 'turn' | 'failed'
   baseSha: string | null
+  /** The session's completed turns. */
   turnsRun: number
+  /** Turns started in the current Claude Code session: after the first, `--resume`. */
+  agentTurns: number
+  /** Restarts of a stopped sandbox; the latest is told to the agent and the member at the next turn's start. */
+  restarts: number
+  restarted: boolean
   active: { turn: number; offset: number; seq: number } | null
 }
 
 const POLL_MS = 1_000
 const IDLE_MS = 30 * 60_000
 const READY_TRIES = 60
+/** A sandbox that keeps stopping isn't restarted forever. */
+const MAX_RESTARTS = 5
 /** True once the entrypoint has installed the interception CA (or there is none to install). */
 const READY = 'test -f /usr/local/share/ca-certificates/cloudflare-containers-ca.crt || test ! -f /etc/cloudflare/certs/cloudflare-containers-ca.crt'
 
@@ -64,7 +75,17 @@ export function runnerClass(config: MisConfig) {
         }
         return 'running'
       }
-      const s: State = { init, claudeSession: crypto.randomUUID(), phase: 'starting', baseSha: null, turnsRun: 0, active: null }
+      const s: State = {
+        init,
+        claudeSession: crypto.randomUUID(),
+        phase: 'starting',
+        baseSha: null,
+        turnsRun: 0,
+        agentTurns: 0,
+        restarts: 0,
+        restarted: false,
+        active: null,
+      }
       await this.ctx.storage.put('state', s)
       await store(this.env.DB).updateSession(init.session, {
         lifecycle: 'running',
@@ -97,7 +118,10 @@ export function runnerClass(config: MisConfig) {
       const sb = await this.sandbox(s)
 
       if (s.phase === 'starting') {
-        s.baseSha = await prepare(sb, site, s.init.branch)
+        // A proposal make-it-so has committed to continues from its branch: a second session, or a restarted sandbox.
+        const proposal = await db.proposalById(s.init.proposalId)
+        s.baseSha = await prepare(sb, site, s.init.branch, !!proposal?.headSha)
+        if (s.restarted) await restore(sb, this.kept())
         s.phase = 'ready'
         await this.save(s)
         await db.updateSession(id, { lifecycle: 'running', baseSha: s.baseSha })
@@ -110,9 +134,22 @@ export function runnerClass(config: MisConfig) {
           await db.updateSession(id, { attention: 'attention', attentionMessage: 'Waiting for your next message' })
           return
         }
-        await startTurn(sb, { site, turn, content: claimed.content, claudeSession: s.claudeSession, resume: s.turnsRun > 0 })
+        let content = claimed.content
+        if (s.restarted && s.turnsRun > 0) {
+          const earlier = await Promise.all(Array.from({ length: s.turnsRun }, (_, i) => db.turnRequest(id, i + 1)))
+          content = [{ type: 'text', text: restartNote(s.init.branch, earlier) }, ...content]
+        }
+        await startTurn(sb, { site, turn, content, claudeSession: s.claudeSession, resume: s.agentTurns > 0 })
+        let seq = claimed.nextSeq
+        if (s.restarted) {
+          const text = `The sandbox had stopped, so make-it-so restarted it from ${s.init.branch}. The agent starts without this chat's earlier turns, but with their changes.`
+          await db.appendBlocks(id, turn, seq, [{ kind: 'status', body: { text, status: 'done' } }])
+          seq += 1
+          s.restarted = false
+        }
+        s.agentTurns += 1
         s.phase = 'turn'
-        s.active = { turn, offset: 0, seq: claimed.nextSeq }
+        s.active = { turn, offset: 0, seq }
         await this.save(s)
         await db.updateSession(id, { attention: 'ok', attentionMessage: null })
       }
@@ -166,8 +203,21 @@ export function runnerClass(config: MisConfig) {
         )
       const sb = containerSandbox(c)
       if (c.running) return sb
-      // A restarted container has lost the workspace; resuming from the branch and the journal comes later.
-      if (s.phase !== 'starting') throw new SandboxError('the sandbox stopped, and its work with it; start a new session')
+      if (s.phase !== 'starting') {
+        // Stopped while waiting, or during a turn: start over from the branch, then rerun the turn if one was cut off.
+        if (s.restarts >= MAX_RESTARTS) throw new SandboxError(`the sandbox stopped ${s.restarts + 1} times; start a new session`)
+        s.restarts += 1
+        s.restarted = true
+        s.phase = 'starting'
+        s.active = null
+        s.agentTurns = 0
+        s.claudeSession = crypto.randomUUID()
+        await this.save(s)
+        await store(this.env.DB).updateSession(s.init.session, {
+          attention: 'ok',
+          attentionMessage: 'The sandbox had stopped: restarting it from the proposal\'s branch',
+        })
+      }
 
       const outbound = (this.ctx.exports as unknown as { Outbound: OutboundStub }).Outbound
       const props = (target: OutboundProps['target']): { props: OutboundProps } => ({
@@ -249,6 +299,16 @@ export function runnerClass(config: MisConfig) {
         if (!(e instanceof GitHubError)) throw e
         return { kind: 'status', body: { text: `Couldn't commit to GitHub (${e.message}). The changes are kept.`, status: 'error' } }
       }
+    }
+
+    /** The latest accepted change set (`keep`). */
+    private kept(): Change[] {
+      const sql = this.ctx.storage.sql
+      sql.exec('CREATE TABLE IF NOT EXISTS changes (path TEXT PRIMARY KEY, content BLOB)')
+      return sql
+        .exec<{ path: string; content: ArrayBuffer | null }>('SELECT path, content FROM changes ORDER BY path')
+        .toArray()
+        .map(r => ({ path: r.path, content: r.content === null ? null : new Uint8Array(r.content) }))
     }
 
     /** The latest judged change set, replacing the previous one; empty when the agent's work was refused. */

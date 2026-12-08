@@ -34,8 +34,11 @@ async function writeFile(sb: Sandbox, path: string, content: string | Uint8Array
   await must(sb, `writing ${path}`, ['sh', '-c', 'cat > "$1"', 'sh', path], { stdin: bytes })
 }
 
-/** Check out the site's base branch on the proposal's new branch, install it, and return the base commit. */
-export async function prepare(sb: Sandbox, site: SiteConfig, branch: string): Promise<string> {
+/**
+ * Check out the proposal's branch, install it, and return the commit the checkout starts from. A new proposal's
+ * branch starts at the site's base branch; one make-it-so has committed to (`fromBranch`) is fetched as it is.
+ */
+export async function prepare(sb: Sandbox, site: SiteConfig, branch: string, fromBranch = false): Promise<string> {
   // A retried step starts over.
   await must(sb, 'clearing the checkout', ['rm', '-rf', SITE_DIR])
   await must(sb, 'checking out the site', [
@@ -48,11 +51,36 @@ export async function prepare(sb: Sandbox, site: SiteConfig, branch: string): Pr
     `https://github.com/${site.repos.private}.git`,
     SITE_DIR,
   ])
-  await must(sb, 'creating the branch', ['git', '-C', SITE_DIR, 'switch', '--quiet', '-c', branch])
+  if (fromBranch) {
+    await must(sb, `fetching ${branch}`, ['git', '-C', SITE_DIR, 'fetch', '--quiet', 'origin', `refs/heads/${branch}`])
+    await must(sb, 'switching to the branch', ['git', '-C', SITE_DIR, 'switch', '--quiet', '-c', branch, 'FETCH_HEAD'])
+  } else await must(sb, 'creating the branch', ['git', '-C', SITE_DIR, 'switch', '--quiet', '-c', branch])
   const base = text((await must(sb, 'reading the base commit', ['git', '-C', SITE_DIR, 'rev-parse', 'HEAD'])).stdout).trim()
   if (!/^[0-9a-f]{40}$/.test(base)) throw new SandboxError(`unexpected base commit ${JSON.stringify(base.slice(0, 80))}`)
   await must(sb, `installing (${site.commands.install})`, ['sh', '-lc', site.commands.install], { cwd: SITE_DIR })
   return base
+}
+
+/**
+ * Put a kept change set back into a fresh checkout, after the sandbox restarted. Its paths passed the change
+ * boundary when it was judged. Where the branch already has them committed, this changes nothing.
+ */
+export async function restore(sb: Sandbox, changes: Change[]) {
+  for (const c of changes) {
+    const path = `${SITE_DIR}/${c.path}`
+    if (c.content === null) await must(sb, `restoring ${c.path}`, ['rm', '-f', '--', path])
+    else await must(sb, `restoring ${c.path}`, ['sh', '-c', 'mkdir -p "$(dirname "$1")" && cat > "$1"', 'sh', path], { stdin: c.content })
+  }
+}
+
+/** What the agent gets first after a restart, since the new Claude Code process has none of the session's history. */
+export function restartNote(branch: string, earlier: string[]): string {
+  const list = earlier.map(r => `- ${r.replace(/\s+/g, ' ').slice(0, 500)}`).join('\n')
+  return [
+    `make-it-so restarted your sandbox, so you don't have this session's earlier conversation. The checkout (${branch}) has the changes from it.`,
+    ...(earlier.length ? [`The member's earlier requests, oldest first:\n${list}`] : []),
+    'Their new message follows.',
+  ].join('\n\n')
 }
 
 /** The agent's standing instructions: the site's own prompt, then the limits make-it-so enforces regardless. */
