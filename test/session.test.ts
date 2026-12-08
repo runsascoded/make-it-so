@@ -1,0 +1,277 @@
+// A whole session through the runner Durable Object: checkout, install, a turn with an attachment, collection, the
+// commit and PR, and a second turn, against a scripted sandbox and a fake GitHub.
+import { applyD1Migrations, runDurableObjectAlarm } from 'cloudflare:test'
+import { env } from 'cloudflare:workers'
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
+import { MIS_DIR, turnInput, UPLOADS_DIR } from '../src/runner/core'
+import { SITE_DIR } from '../src/runner/events'
+import { store } from '../src/worker/store'
+import { dec, enc, FakeSandbox, fakeSandboxes, ok } from './fake-sandbox'
+
+const ED = 'ed@example.org'
+const BASE = 'b'.repeat(40)
+const V1 = '1'.repeat(40)
+const V2 = '2'.repeat(40)
+const C1 = 'c1'.repeat(20)
+const C2 = 'c2'.repeat(20)
+const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 7])
+const REPO = '/repos/example-org/www-dev'
+const line = (o: object) => `${JSON.stringify(o)}\n`
+
+beforeAll(async () => {
+  await applyD1Migrations(env.AUTH_DB, env.AUTH_MIGRATIONS)
+  await applyD1Migrations(env.DB, env.MIGRATIONS)
+})
+
+afterEach(() => {
+  vi.restoreAllMocks()
+  fakeSandboxes.clear()
+})
+
+interface GitHubCall {
+  method: string
+  path: string
+  body: unknown
+}
+
+/** GitHub's API, as far as a session's commits and PR go; `head` is the branch's latest commit. */
+function fakeGitHub() {
+  const calls: GitHubCall[] = []
+  let commits = 0
+  vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+    const req = new Request(input, init)
+    const url = new URL(req.url)
+    if (url.origin !== 'https://api.github.com') throw new Error(`unexpected fetch: ${req.url}`)
+    expect(req.headers.get('authorization')).toBe('Bearer github_pat_test')
+    const body = req.body ? JSON.parse(await req.text()) : null
+    calls.push({ method: req.method, path: url.pathname, body })
+    const reply = (o: unknown, status = 201) => new Response(JSON.stringify(o), { status })
+    const key = `${req.method} ${url.pathname.replace(REPO, '')}`
+    if (key.startsWith('GET /git/commits/')) return reply({ tree: { sha: `tree-${url.pathname.slice(-40, -36)}` } }, 200)
+    if (key === 'POST /git/blobs') return reply({ sha: `blob-${calls.length}` })
+    if (key === 'POST /git/trees') return reply({ sha: `tree-new-${calls.length}` })
+    if (key === 'POST /git/commits') return reply({ sha: ++commits === 1 ? C1 : C2 })
+    if (key === 'POST /git/refs' || key.startsWith('PATCH /git/refs/heads/')) return reply({}, 200)
+    if (key === 'POST /pulls') return reply({ number: 7, html_url: 'https://github.com/example-org/www-dev/pull/7' })
+    return reply({ message: 'Not Found' }, 404)
+  })
+  return calls
+}
+
+/** A session with an attachment on its first message, a scripted sandbox for it, and a fake GitHub. */
+async function setup() {
+  const gh = fakeGitHub()
+  const db = store(env.DB)
+  const upload = await db.addUpload({ site: 'www', member: ED, name: 'trail.png', type: 'image/png', data: PNG })
+  const { session, proposal } = await db.createSession({
+    site: 'www',
+    viewer: { email: ED, publisher: false },
+    title: null,
+    prompt: 'Add the trail photo to the vision page',
+    attachments: [upload],
+  })
+  const branch = proposal.branch
+  const list = `git -C ${SITE_DIR} diff --cached --raw --no-renames -z --no-abbrev ${BASE}`
+  const changed = (sha: string) => ok(`:100644 100644 ${'a'.repeat(40)} ${sha} M\0pages/vision.tsx\0`)
+  const sb = new FakeSandbox({
+    [`rm -rf ${SITE_DIR}`]: ok(),
+    [`git clone --quiet --single-branch --branch main https://github.com/example-org/www-dev.git ${SITE_DIR}`]: ok(),
+    [`git -C ${SITE_DIR} switch --quiet -c ${branch}`]: ok(),
+    [`git -C ${SITE_DIR} rev-parse HEAD`]: ok(`${BASE}\n`),
+    'sh -lc pnpm install': ok(),
+    [`mkdir -p ${UPLOADS_DIR}/turn-1`]: ok(),
+    [`git -C ${SITE_DIR} add --all`]: ok(),
+    [list]: changed(V1),
+    [`git -C ${SITE_DIR} cat-file blob ${V1}`]: ok('export const photo = "/images/trail.png"\n'),
+    [`git -C ${SITE_DIR} cat-file blob ${V2}`]: ok('export const photo = "/images/trail-small.png"\n'),
+  })
+  // Each turn: some text, then its result, then the exit status.
+  sb.onSpawn = ([, turn], s) => {
+    s.files.set(
+      `${MIS_DIR}/turn-${turn}.out`,
+      enc(
+        line({ type: 'assistant', message: { content: [{ type: 'text', text: `Working on turn ${turn}.` }] } }) +
+          line({ type: 'result', subtype: 'success', is_error: false, result: 'Done.', num_turns: 2, duration_ms: 9_000 }),
+      ),
+    )
+    s.files.set(`${MIS_DIR}/turn-${turn}.exit`, enc('0\n'))
+  }
+  fakeSandboxes.set(session.id, sb)
+  const stub = env.RUNNERS!.get(env.RUNNERS!.idFromName(session.id))
+  const init = { session: session.id, site: 'www', member: ED, proposalId: proposal.id, branch }
+  const journal = async () => (await db.journal(session.id)).map(b => [b.turn, b.seq, b.kind, b.body])
+  const finished = { text: 'The agent finished its turn.', status: 'done', numTurns: 2, durationMs: 9_000 }
+  return { gh, db, sb, stub, init, journal, upload, session, proposal, branch, list, changed, finished }
+}
+
+describe('a session', () => {
+  it('checks out, runs turns with attachments, and commits each to the proposal branch, opening its PR once', async () => {
+    const { gh, db, sb, stub, init, journal, upload, session, proposal, branch, list, changed, finished } = await setup()
+    expect(await stub.run(init)).toBe('started')
+    // One step: check out, install, start the turn (whose output is all there at once), then judge and commit it.
+    expect(await runDurableObjectAlarm(stub)).toBe(true)
+    const pr = 'https://github.com/example-org/www-dev/pull/7'
+    const turn1 = [
+      [1, 0, 'user', { text: 'Add the trail photo to the vision page', attachments: [upload] }],
+      [1, 1, 'status', { text: 'The agent is working on it.', status: 'working' }],
+      [1, 2, 'agent', { text: 'Working on turn 1.' }],
+      [1, 3, 'status', finished],
+      [1, 4, 'status', { text: 'Changed files:\n- pages/vision.tsx (changed)', status: 'done' }],
+      [1, 5, 'status', { text: `Committed to ${branch} (${C1.slice(0, 7)}); pull request #7: ${pr}`, status: 'done' }],
+    ]
+    expect(await journal()).toEqual(turn1)
+    expect(sb.spawned).toEqual([['mis-turn', '1', 'claude-opus-5-5', sb.spawned[0][3], 'new']])
+    expect([...sb.files.keys()]).toEqual([
+      `${UPLOADS_DIR}/turn-1/trail.png`,
+      `${MIS_DIR}/system.md`,
+      `${MIS_DIR}/turn-1.in`,
+      `${MIS_DIR}/turn-1.out`,
+      `${MIS_DIR}/turn-1.exit`,
+    ])
+    expect(sb.files.get(`${UPLOADS_DIR}/turn-1/trail.png`)).toEqual(PNG)
+    expect(dec(sb.files.get(`${MIS_DIR}/turn-1.in`)!)).toBe(
+      turnInput([
+        { type: 'text', text: 'Add the trail photo to the vision page' },
+        {
+          type: 'text',
+          text: `The member attached a file, saved here:\n- ${UPLOADS_DIR}/turn-1/trail.png (image/png, 0 KB)\nCopy what you use into the site, resized and compressed as the site's conventions say; the uploads folder isn't part of your change.`,
+        },
+        { type: 'image', source: { type: 'base64', media_type: 'image/png', data: btoa(String.fromCharCode(...PNG)) } },
+      ]),
+    )
+    const commitBody = gh.find(c => c.path === `${REPO}/git/commits` && c.method === 'POST')!.body as { author: { email: string } }
+    const author = { name: 'ed', email: commitBody.author.email }
+    expect(author.email).toMatch(/^[0-9a-f]{16}@members\.make-it-so\.invalid$/)
+    const message = (turn: number, subject: string) =>
+      `${subject}\n\nmake-it-so session ${session.id}, turn ${turn}.\n\nCo-Authored-By: Claude <noreply@anthropic.com>\n`
+    expect(gh).toEqual([
+      { method: 'GET', path: `${REPO}/git/commits/${BASE}`, body: null },
+      { method: 'POST', path: `${REPO}/git/blobs`, body: { content: btoa('export const photo = "/images/trail.png"\n'), encoding: 'base64' } },
+      { method: 'POST', path: `${REPO}/git/trees`, body: { base_tree: 'tree-bbbb', tree: [{ path: 'pages/vision.tsx', mode: '100644', type: 'blob', sha: 'blob-2' }] } },
+      { method: 'POST', path: `${REPO}/git/commits`, body: { message: message(1, 'Add the trail photo to the vision page'), tree: 'tree-new-3', parents: [BASE], author } },
+      { method: 'POST', path: `${REPO}/git/refs`, body: { ref: `refs/heads/${branch}`, sha: C1 } },
+      {
+        method: 'POST',
+        path: `${REPO}/pulls`,
+        body: {
+          title: 'Add the trail photo to the vision page',
+          head: branch,
+          base: 'main',
+          body: `Requested by ed in make-it-so session \`${session.id}\`:\n\n> Add the trail photo to the vision page\n\nmake-it-so commits each turn of the session to this branch.`,
+          maintainer_can_modify: true,
+        },
+      },
+    ])
+    const p1 = await db.proposalById(proposal.id)
+    expect([p1!.headSha, p1!.prNumber, p1!.status]).toEqual([C1, 7, 'open'])
+
+    // With no message waiting, the next step asks for one.
+    expect(await runDurableObjectAlarm(stub)).toBe(true)
+    const waiting = (await db.getSession(session.id, 'www', { email: ED, publisher: false }))!
+    expect([waiting.lifecycle, waiting.attention, waiting.attentionMessage]).toEqual(['running', 'attention', 'Waiting for your next message'])
+
+    // A second message: the same Claude Code session resumes, and its commit moves the branch on, with no new PR.
+    gh.length = 0
+    sb.script[list] = changed(V2)
+    await db.addMessage(session.id, ED, 'Use the smaller version')
+    expect(await stub.run(init)).toBe('running')
+    expect(await runDurableObjectAlarm(stub)).toBe(true)
+    expect(sb.spawned).toEqual([
+      ['mis-turn', '1', 'claude-opus-5-5', sb.spawned[0][3], 'new'],
+      ['mis-turn', '2', 'claude-opus-5-5', sb.spawned[0][3], 'resume'],
+    ])
+    expect((await journal()).slice(turn1.length)).toEqual([
+      [2, 0, 'user', { text: 'Use the smaller version' }],
+      [2, 1, 'status', { text: 'The agent is working on it.', status: 'working' }],
+      [2, 2, 'agent', { text: 'Working on turn 2.' }],
+      [2, 3, 'status', finished],
+      [2, 4, 'status', { text: 'Changed files:\n- pages/vision.tsx (changed)', status: 'done' }],
+      [2, 5, 'status', { text: `Committed to ${branch} (${C2.slice(0, 7)}); pull request #7: ${pr}`, status: 'done' }],
+    ])
+    expect(gh.map(c => [c.method, c.path.replace(REPO, ''), c.path.endsWith('/commits') && c.method === 'POST' ? (c.body as { parents: string[] }).parents : null])).toEqual([
+      ['GET', `/git/commits/${BASE}`, null],
+      ['GET', `/git/commits/${C1}`, null],
+      ['POST', '/git/blobs', null],
+      ['POST', '/git/trees', null],
+      ['POST', '/git/commits', [C1]],
+      ['PATCH', `/git/refs/heads/${branch}`, null],
+    ])
+    expect((await db.events(proposal.id)).map(e => [e.kind, e.detail && JSON.parse(e.detail)])).toEqual([
+      ['created', null],
+      ['session', null],
+      ['patch', { turn: 1, files: [{ path: 'pages/vision.tsx', status: 'M' }], violations: [] }],
+      ['commit', { turn: 1, sha: C1 }],
+      ['pr', { number: 7, url: pr }],
+      ['patch', { turn: 2, files: [{ path: 'pages/vision.tsx', status: 'M' }], violations: [] }],
+      ['commit', { turn: 2, sha: C2 }],
+    ])
+    expect((await db.proposalById(proposal.id))!.headSha).toBe(C2)
+  })
+
+  it('restarts a stopped sandbox from the proposal branch, restoring the kept changes, and tells the agent and the member', async () => {
+    const { gh, db, sb, stub, init, journal, session, branch, list, changed } = await setup()
+    expect(await stub.run(init)).toBe('started')
+    expect(await runDurableObjectAlarm(stub)).toBe(true)
+    const turn1 = await journal()
+    const firstClaude = sb.spawned[0][3]
+
+    // The container idles out; then the member writes again.
+    sb.stopped = true
+    sb.calls = []
+    gh.length = 0
+    sb.script[list] = changed(V2)
+    Object.assign(sb.script, {
+      [`git -C ${SITE_DIR} fetch --quiet origin refs/heads/${branch}`]: ok(),
+      [`git -C ${SITE_DIR} switch --quiet -c ${branch} FETCH_HEAD`]: ok(),
+      [`git -C ${SITE_DIR} rev-parse HEAD`]: ok(`${C1}\n`),
+      [`sh -c mkdir -p "$(dirname "$1")" && cat > "$1" sh ${SITE_DIR}/pages/vision.tsx`]: ok(),
+      [`git -C ${SITE_DIR} diff --cached --raw --no-renames -z --no-abbrev ${C1}`]: changed(V2),
+    })
+    await db.addMessage(session.id, ED, 'Use the smaller version')
+    expect(await stub.run(init)).toBe('running')
+    expect(await runDurableObjectAlarm(stub)).toBe(true)
+
+    // A fresh checkout of the branch as committed, the kept change set written back, then the turn, in a new
+    // Claude Code session that's told what it's missing.
+    expect(sb.calls.map(c => c.argv.join(' ')).slice(0, 7)).toEqual([
+      `rm -rf ${SITE_DIR}`,
+      `git clone --quiet --single-branch --branch main https://github.com/example-org/www-dev.git ${SITE_DIR}`,
+      `git -C ${SITE_DIR} fetch --quiet origin refs/heads/${branch}`,
+      `git -C ${SITE_DIR} switch --quiet -c ${branch} FETCH_HEAD`,
+      `git -C ${SITE_DIR} rev-parse HEAD`,
+      'sh -lc pnpm install',
+      `sh -c mkdir -p "$(dirname "$1")" && cat > "$1" sh ${SITE_DIR}/pages/vision.tsx`,
+    ])
+    expect(sb.calls[6].stdin).toBe('export const photo = "/images/trail.png"\n')
+    const secondClaude = sb.spawned[1][3]
+    expect([sb.spawned[1], secondClaude === firstClaude]).toEqual([['mis-turn', '2', 'claude-opus-5-5', secondClaude, 'new'], false])
+    expect(dec(sb.files.get(`${MIS_DIR}/turn-2.in`)!)).toBe(
+      turnInput([
+        {
+          type: 'text',
+          text: `make-it-so restarted your sandbox, so you don't have this session's earlier conversation. The checkout (${branch}) has the changes from it.\n\nThe member's earlier requests, oldest first:\n- Add the trail photo to the vision page\n\nTheir new message follows.`,
+        },
+        { type: 'text', text: 'Use the smaller version' },
+      ]),
+    )
+    expect((await journal()).slice(turn1.length).map(([turn, seq, kind, body]) => [turn, seq, kind, (body as { text: string }).text])).toEqual([
+      [2, 0, 'user', 'Use the smaller version'],
+      [2, 1, 'status', 'The agent is working on it.'],
+      [2, 2, 'status', `The sandbox had stopped, so make-it-so restarted it from ${branch}. The agent starts without this chat's earlier turns, but with their changes.`],
+      [2, 3, 'agent', 'Working on turn 2.'],
+      [2, 4, 'status', 'The agent finished its turn.'],
+      [2, 5, 'status', 'Changed files:\n- pages/vision.tsx (changed)'],
+      [2, 6, 'status', `Committed to ${branch} (${C2.slice(0, 7)}); pull request #7: https://github.com/example-org/www-dev/pull/7`],
+    ])
+    // The commit builds on the branch's head, which is also now the checkout's base.
+    expect(gh.map(c => `${c.method} ${c.path.replace(REPO, '')}`)).toEqual([
+      `GET /git/commits/${C1}`,
+      'POST /git/blobs',
+      'POST /git/trees',
+      'POST /git/commits',
+      `PATCH /git/refs/heads/${branch}`,
+    ])
+    const after = (await db.getSession(session.id, 'www', { email: ED, publisher: false }))!
+    expect([after.lifecycle, after.baseSha]).toEqual(['running', C1])
+  })
+})

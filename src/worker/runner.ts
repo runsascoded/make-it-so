@@ -33,7 +33,7 @@ export interface RunnerInit {
   branch: string
 }
 
-interface State {
+export interface RunnerState {
   init: RunnerInit
   /** Claude Code's own session id, so later turns `--resume` the conversation; a new one after a restart. */
   claudeSession: string
@@ -48,6 +48,8 @@ interface State {
   restarted: boolean
   active: { turn: number; offset: number; seq: number } | null
 }
+
+type State = RunnerState
 
 const POLL_MS = 1_000
 const IDLE_MS = 30 * 60_000
@@ -200,8 +202,8 @@ export function runnerClass(config: MisConfig) {
       await this.ctx.storage.setAlarm(Date.now())
     }
 
-    /** The container, started (with its egress intercepts) if it isn't running. */
-    private async sandbox(s: State): Promise<Sandbox> {
+    /** The container, started (with its egress intercepts) if it isn't running. Tests substitute a scripted one. */
+    protected async sandbox(s: State): Promise<Sandbox> {
       const c = this.ctx.container
       if (!c)
         throw new SandboxError(
@@ -209,21 +211,7 @@ export function runnerClass(config: MisConfig) {
         )
       const sb = containerSandbox(c)
       if (c.running) return sb
-      if (s.phase !== 'starting') {
-        // Stopped while waiting, or during a turn: start over from the branch, then rerun the turn if one was cut off.
-        if (s.restarts >= MAX_RESTARTS) throw new SandboxError(`the sandbox stopped ${s.restarts + 1} times; start a new session`)
-        s.restarts += 1
-        s.restarted = true
-        s.phase = 'starting'
-        s.active = null
-        s.agentTurns = 0
-        s.claudeSession = crypto.randomUUID()
-        await this.save(s)
-        await store(this.env.DB).updateSession(s.init.session, {
-          attention: 'ok',
-          attentionMessage: 'The sandbox had stopped: restarting it from the proposal\'s branch',
-        })
-      }
+      await this.restarting(s)
 
       const outbound = (this.ctx.exports as unknown as { Outbound: OutboundStub }).Outbound
       const props = (target: OutboundProps['target']): { props: OutboundProps } => ({
@@ -244,6 +232,27 @@ export function runnerClass(config: MisConfig) {
         if (i >= READY_TRIES) throw new SandboxError('the sandbox did not become ready')
         await sleep(1_000)
       }
+    }
+
+    /**
+     * A sandbox found stopped after it started (idle, or crashed, while waiting or during a turn): the step starts
+     * over from the proposal's branch and the kept change set, in a new Claude Code session, and reruns a turn the
+     * stop cut off.
+     */
+    protected async restarting(s: State) {
+      if (s.phase === 'starting') return
+      if (s.restarts >= MAX_RESTARTS) throw new SandboxError(`the sandbox stopped ${s.restarts + 1} times; start a new session`)
+      s.restarts += 1
+      s.restarted = true
+      s.phase = 'starting'
+      s.active = null
+      s.agentTurns = 0
+      s.claudeSession = crypto.randomUUID()
+      await this.save(s)
+      await store(this.env.DB).updateSession(s.init.session, {
+        attention: 'ok',
+        attentionMessage: "The sandbox had stopped: restarting it from the proposal's branch",
+      })
     }
 
     /**

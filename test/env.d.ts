@@ -12,6 +12,7 @@ declare global {
       SESSION_SECRET: string
       DEV_SIGNIN: string
       DEV_MAIL: string
+      GITHUB_TOKEN: string
     }
   }
 }

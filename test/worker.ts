@@ -6,6 +6,9 @@ import type { Env } from '../src/worker/env'
 import { handleOutbound } from '../src/worker/outbound'
 import type { OutboundProps } from '../src/worker/outbound'
 import { runnerClass } from '../src/worker/runner'
+import type { RunnerState } from '../src/worker/runner'
+import type { Sandbox } from '../src/runner/sandbox'
+import { fakeSandboxes } from './fake-sandbox'
 
 export const TEST_CONFIG = validateConfig({
   org: 'Test Org',
@@ -23,7 +26,20 @@ export const TEST_CONFIG = validateConfig({
   },
 })
 
-export const Runner = runnerClass(TEST_CONFIG)
+/** The runner, with the scripted sandbox a test registered for the session in place of a container, if any. */
+export class Runner extends runnerClass(TEST_CONFIG) {
+  protected override async sandbox(s: RunnerState): Promise<Sandbox> {
+    const fake = fakeSandboxes.get(s.init.session)
+    if (!fake) return super.sandbox(s)
+    if (fake.stopped) {
+      // A container found stopped: it restarts empty.
+      fake.stopped = false
+      fake.files.clear()
+      await this.restarting(s)
+    }
+    return fake
+  }
+}
 
 export class Outbound extends WorkerEntrypoint<Env, OutboundProps> {
   fetch(req: Request): Promise<Response> {

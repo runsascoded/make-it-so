@@ -14,6 +14,8 @@ export default defineConfig({
           SESSION_SECRET: 'test-only-session-secret-with-at-least-32-characters',
           DEV_SIGNIN: '1',
           DEV_MAIL: 'console',
+          // Whole-session tests (`test/session.test.ts`) answer GitHub's API with a fake.
+          GITHUB_TOKEN: 'github_pat_test',
         },
       },
     }),
