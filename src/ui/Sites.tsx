@@ -5,6 +5,7 @@ import { ApiError, useCreateSession, useSite, useSites } from './api'
 import { AttachButton, PendingAttachments, useAttachments } from './Attach'
 import { NotFound } from './App'
 import { Link, navigate, sessionPath, sitePath } from './router'
+import { SessionState } from './SessionState'
 import { When } from './Tip'
 
 const ROLE_LABEL = { propose: 'Editor', approve: 'Publisher' } as const
@@ -107,8 +108,7 @@ function Sessions({ site, sessions }: { site: string; sessions: Session[] }) {
             <td><Link href={sessionPath(site, s.id)}>{s.title ?? s.id}</Link></td>
             <td>{s.createdBy}</td>
             <td>
-              <span className={`chip ${s.lifecycle}`}>{s.lifecycle}</span>
-              {s.attention !== 'ok' && <span className={`chip ${s.attention}`}>{s.attention}</span>}
+              <SessionState s={s} />
               {s.visibility === 'draft' && <span className="chip private">private</span>}
             </td>
             <td><When t={s.updatedAt} /></td>

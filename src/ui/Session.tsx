@@ -9,6 +9,7 @@ import { ApiError, useRunSession, useSendMessage, useSession } from './api'
 import { AttachButton, AttachmentList, PendingAttachments, useAttachments } from './Attach'
 import { NotFound } from './App'
 import { Link, sitePath } from './router'
+import { SessionState } from './SessionState'
 import { Tip, When } from './Tip'
 
 /** History lines for `proposal_events.kind`; later slices add PRs, approvals, merges and publishing. */
@@ -177,8 +178,7 @@ export function SessionPage({ site, id, me }: { site: string; id: string; me: st
       <h1>{session.title ?? `Session ${session.id}`}</h1>
       <p className="muted">
         Started by {session.createdBy} <When t={session.createdAt} /> ·{' '}
-        <span className={`chip ${session.lifecycle}`}>{session.lifecycle}</span>
-        {session.attention !== 'ok' && <span className={`chip ${session.attention}`}>{session.attention}</span>}
+        <SessionState s={session} />
         {session.visibility === 'draft' && <span className="chip private">private</span>}
         {usage.calls > 0 && (
           <>
