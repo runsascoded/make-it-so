@@ -1,5 +1,6 @@
 import { Fragment, useState } from 'react'
-import type { FormEvent, ReactNode } from 'react'
+import type { FormEvent } from 'react'
+import { linkParts } from '../links'
 import type { Block, ProposalEvent, Session } from '../types'
 import type { Attachment } from '../uploads'
 import { ApiError, useRunSession, useSendMessage, useSession } from './api'
@@ -17,18 +18,21 @@ const EVENT_LABEL: Record<string, string> = {
   pr: 'Pull request opened',
 }
 
-const URL_RE = /https:\/\/[^\s<>"')]+/g
-
-/** Text with its https URLs as links (agent and status text name PRs and previews). */
+/** Text with its https URLs as links. */
 function Linked({ text }: { text: string }) {
-  const out: ReactNode[] = []
-  let at = 0
-  for (const m of text.matchAll(URL_RE)) {
-    out.push(text.slice(at, m.index), <a key={m.index} href={m[0]} target="_blank" rel="noreferrer">{m[0]}</a>)
-    at = m.index + m[0].length
-  }
-  out.push(text.slice(at))
-  return <>{out.map((n, i) => <Fragment key={i}>{n}</Fragment>)}</>
+  return (
+    <>
+      {linkParts(text).map((p, i) =>
+        'url' in p ? (
+          <a key={i} href={p.url} target="_blank" rel="noreferrer">
+            {p.url}
+          </a>
+        ) : (
+          <Fragment key={i}>{p.text}</Fragment>
+        ),
+      )}
+    </>
+  )
 }
 
 /** The proposal's PR, from the event that recorded opening it. */
