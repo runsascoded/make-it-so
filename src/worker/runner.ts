@@ -49,6 +49,11 @@ export interface RunnerState {
   restarted: boolean
   /** Whether the kept change set is on the proposal's branch: a turn that changes nothing then commits nothing. */
   committed: boolean
+  /**
+   * The base the kept change set was collected against. A restart checks out the branch, moving the base past
+   * whatever was committed; the kept set then counts as already in the checkout.
+   */
+  keptBase: string | null
   active: { turn: number; offset: number; seq: number } | null
 }
 
@@ -92,6 +97,7 @@ export function runnerClass(config: MisConfig) {
         restarts: 0,
         restarted: false,
         committed: false,
+        keptBase: null,
         active: null,
       }
       await this.ctx.storage.put('state', s)
@@ -176,7 +182,8 @@ export function runnerClass(config: MisConfig) {
         if (p.exit !== 0)
           drafts.push({ kind: 'status', body: { text: `The agent exited with status ${p.exit}: ${p.stderr.trim() || '(no output)'}`, status: 'error' } })
         judged = await collect(sb, site, s.baseSha!)
-        unchanged = a.turn > 1 && !!judged.changes?.length && sameChanges(this.kept(), judged.changes)
+        const before = s.keptBase === s.baseSha ? this.kept() : []
+        unchanged = a.turn > 1 && !judged.violations.length && sameChanges(before, judged.changes ?? [])
         drafts.push(judgedDraft(judged, unchanged))
       }
       await db.appendBlocks(id, a.turn, a.seq, drafts)
@@ -189,6 +196,7 @@ export function runnerClass(config: MisConfig) {
         return
       }
       this.keep(judged)
+      s.keptBase = s.baseSha
       await db.addEvent(s.init.proposalId, id, null, 'patch', {
         turn: a.turn,
         files: judged.entries.map(e => ({ path: e.path, status: e.status })),

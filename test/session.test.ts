@@ -288,5 +288,27 @@ describe('a session', () => {
     ])
     const after = (await db.getSession(session.id, 'www', { email: ED, publisher: false }))!
     expect([after.lifecycle, after.baseSha]).toEqual(['running', C1])
+
+    // Stopped again, and a turn that only answers a question: the checkout of the branch has every change, so the
+    // turn changed nothing, and there's nothing to commit.
+    sb.stopped = true
+    gh.length = 0
+    const turns12 = await journal()
+    Object.assign(sb.script, {
+      [`git -C ${SITE_DIR} rev-parse HEAD`]: ok(`${C2}\n`),
+      [`git -C ${SITE_DIR} diff --cached --raw --no-renames -z --no-abbrev ${C2}`]: ok(''),
+    })
+    await db.addMessage(session.id, ED, 'What does the vision page say now?')
+    expect(await stub.run(init)).toBe('running')
+    expect(await runDurableObjectAlarm(stub)).toBe(true)
+    expect((await journal()).slice(turns12.length).map(([turn, seq, kind, body]) => [turn, seq, kind, (body as { text: string }).text])).toEqual([
+      [3, 0, 'user', 'What does the vision page say now?'],
+      [3, 1, 'status', 'The agent is working on it.'],
+      [3, 2, 'status', `The sandbox had stopped, so make-it-so restarted it from ${branch}. The agent starts without this chat's earlier turns, but with their changes.`],
+      [3, 3, 'agent', 'Working on turn 3.'],
+      [3, 4, 'status', 'The agent finished its turn.'],
+      [3, 5, 'status', 'No files changed this turn.'],
+    ])
+    expect(gh).toEqual([])
   })
 })
