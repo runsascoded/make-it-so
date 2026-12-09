@@ -273,9 +273,9 @@ export function runnerClass(config: MisConfig) {
     }
 
     /**
-     * Commit an accepted change set to the proposal's branch, opening its PR with the first commit. GitHub's
-     * failures are reported in the chat rather than failing the session: the change set is kept, and the next turn's
-     * commit includes it.
+     * Commit an accepted change set to the proposal's branch, opening its PR with the first commit, or later if that
+     * failed. GitHub's failures are reported in the chat rather than failing the session: the change set is kept,
+     * and the next turn tries again.
      */
     private async commit(s: State, site: SiteConfig, turn: number, changes: Change[]): Promise<{ draft: Draft; committed: boolean }> {
       const token = this.env.GITHUB_TOKEN
@@ -304,11 +304,15 @@ export function runnerClass(config: MisConfig) {
           author: await commitIdentity(s.init.member, this.env.SESSION_SECRET),
           message: `${subjectOf(request)}\n\nmake-it-so session ${id}, turn ${turn}.\n\nCo-Authored-By: Claude <noreply@anthropic.com>\n`,
         })
-        if (!committed) return { draft: { kind: 'status', body: { text: 'Nothing new to commit since the last turn.', status: 'done' } }, committed: true }
+        const head = committed?.sha ?? proposal.headSha
+        if (!committed && (proposal.prNumber !== null || !head))
+          return { draft: { kind: 'status', body: { text: 'Nothing new to commit since the last turn.', status: 'done' } }, committed: true }
         const preview = previewUrl(site, proposal.branch)
-        // Recorded before the PR, so a failure opening it doesn't strand the commit: the next turn builds on it.
-        await db.recordCommit(proposal.id, { headSha: committed.sha, previewUrl: preview })
-        await db.addEvent(proposal.id, id, null, 'commit', { turn, sha: committed.sha })
+        if (committed) {
+          // Recorded before the PR, so a failure opening it doesn't strand the commit: the next turn builds on it.
+          await db.recordCommit(proposal.id, { headSha: committed.sha, previewUrl: preview })
+          await db.addEvent(proposal.id, id, null, 'commit', { turn, sha: committed.sha })
+        }
         let pr = proposal.prNumber === null ? null : { number: proposal.prNumber, url: `https://github.com/${repo}/pull/${proposal.prNumber}` }
         if (!pr) {
           const quoted = request.slice(0, 2_000).split('\n').map(l => `> ${l}`).join('\n')
@@ -324,15 +328,20 @@ export function runnerClass(config: MisConfig) {
               'make-it-so commits each turn of the session to this branch.',
             ].join('\n\n'),
           })
-          await db.recordCommit(proposal.id, { headSha: committed.sha, previewUrl: preview, prNumber: pr.number })
+          await db.recordCommit(proposal.id, { headSha: head!, previewUrl: preview, prNumber: pr.number })
           await db.addEvent(proposal.id, id, null, 'pr', { number: pr.number, url: pr.url })
         }
-        const lines = [`Committed to ${proposal.branch} (${committed.sha.slice(0, 7)}); pull request #${pr.number}: ${pr.url}`]
+        const lines = [
+          committed
+            ? `Committed to ${proposal.branch} (${committed.sha.slice(0, 7)}); pull request #${pr.number}: ${pr.url}`
+            : `Opened pull request #${pr.number} for ${proposal.branch}: ${pr.url}`,
+        ]
         if (preview) lines.push(`Preview, once it builds (a few minutes): ${preview}`)
         return { draft: { kind: 'status', body: { text: lines.join('\n'), status: 'done' } }, committed: true }
       } catch (e) {
         if (!(e instanceof GitHubError)) throw e
-        return { draft: { kind: 'status', body: { text: `Couldn't commit to GitHub (${e.message}). The changes are kept.`, status: 'error' } }, committed: false }
+        const text = `GitHub refused a step (${e.message}). The changes are kept, and the next turn tries again.`
+        return { draft: { kind: 'status', body: { text, status: 'error' } }, committed: false }
       }
     }
 

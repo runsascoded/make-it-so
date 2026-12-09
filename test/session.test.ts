@@ -34,10 +34,18 @@ interface GitHubCall {
   body: unknown
 }
 
-/** GitHub's API, as far as a session's commits and PR go; `head` is the branch's latest commit. */
-function fakeGitHub() {
+/**
+ * GitHub's API, as far as a session's commits and PR go. Blobs and trees are content-addressed, as GitHub's are, so
+ * an unchanged set makes the same tree; the first `pullFailures` PR requests are refused.
+ */
+function fakeGitHub(pullFailures = 0) {
   const calls: GitHubCall[] = []
   let commits = 0
+  const blobs = new Map<string, string>()
+  const trees = new Map<string, string>()
+  const commitTrees = new Map<string, string>()
+  // Names count every request, unlike `calls`, which tests clear between turns.
+  let requests = 0
   vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
     const req = new Request(input, init)
     const url = new URL(req.url)
@@ -45,13 +53,21 @@ function fakeGitHub() {
     expect(req.headers.get('authorization')).toBe('Bearer github_pat_test')
     const body = req.body ? JSON.parse(await req.text()) : null
     calls.push({ method: req.method, path: url.pathname, body })
+    requests++
     const reply = (o: unknown, status = 201) => new Response(JSON.stringify(o), { status })
     const key = `${req.method} ${url.pathname.replace(REPO, '')}`
-    if (key.startsWith('GET /git/commits/')) return reply({ tree: { sha: `tree-${url.pathname.slice(-40, -36)}` } }, 200)
-    if (key === 'POST /git/blobs') return reply({ sha: `blob-${calls.length}` })
-    if (key === 'POST /git/trees') return reply({ sha: `tree-new-${calls.length}` })
-    if (key === 'POST /git/commits') return reply({ sha: ++commits === 1 ? C1 : C2 })
+    const sha = url.pathname.slice(-40)
+    if (key.startsWith('GET /git/commits/')) return reply({ tree: { sha: commitTrees.get(sha) ?? `tree-${sha.slice(0, 4)}` } }, 200)
+    const named = (m: Map<string, string>, k: string, name: string) => m.get(k) ?? (m.set(k, name), name)
+    if (key === 'POST /git/blobs') return reply({ sha: named(blobs, JSON.stringify(body), `blob-${requests}`) })
+    if (key === 'POST /git/trees') return reply({ sha: named(trees, JSON.stringify(body), `tree-new-${requests}`) })
+    if (key === 'POST /git/commits') {
+      const made = ++commits === 1 ? C1 : C2
+      commitTrees.set(made, (body as { tree: string }).tree)
+      return reply({ sha: made })
+    }
     if (key === 'POST /git/refs' || key.startsWith('PATCH /git/refs/heads/')) return reply({}, 200)
+    if (key === 'POST /pulls' && pullFailures-- > 0) return reply({ message: 'Validation Failed', errors: [{ message: 'busy' }] }, 422)
     if (key === 'POST /pulls') return reply({ number: 7, html_url: 'https://github.com/example-org/www-dev/pull/7' })
     return reply({ message: 'Not Found' }, 404)
   })
@@ -59,8 +75,8 @@ function fakeGitHub() {
 }
 
 /** A session with an attachment on its first message, a scripted sandbox for it, and a fake GitHub. */
-async function setup() {
-  const gh = fakeGitHub()
+async function setup(pullFailures = 0) {
+  const gh = fakeGitHub(pullFailures)
   const db = store(env.DB)
   const upload = await db.addUpload({ site: 'www', member: ED, name: 'trail.png', type: 'image/png', data: PNG })
   const { session, proposal } = await db.createSession({
@@ -221,6 +237,38 @@ describe('a session', () => {
       [3, 4, 'status', { text: 'No files changed this turn.', status: 'done' }],
     ])
     expect([gh, (await db.proposalById(proposal.id))!.headSha]).toEqual([[], C2])
+  })
+
+  it("opens the PR at a later turn when GitHub refused it, even with nothing new to commit", async () => {
+    const { gh, db, stub, init, journal, proposal, branch } = await setup(1)
+    expect(await stub.run(init)).toBe('started')
+    expect(await runDurableObjectAlarm(stub)).toBe(true)
+    const statuses = async (turn: number) =>
+      (await journal()).filter(([t, , kind]) => t === turn && kind === 'status').map(([, , , body]) => (body as { text: string }).text)
+    expect((await statuses(1)).slice(-1)).toEqual([
+      'GitHub refused a step (opening the pull request: GitHub said 422: Validation Failed; busy). The changes are kept, and the next turn tries again.',
+    ])
+    const p1 = (await db.proposalById(proposal.id))!
+    expect([p1.headSha, p1.prNumber]).toEqual([C1, null])
+
+    // The next turn changes nothing: the same tree, so no commit, and the PR opens.
+    gh.length = 0
+    await db.addMessage(init.session, ED, 'Is it done?')
+    expect(await stub.run(init)).toBe('running')
+    expect(await runDurableObjectAlarm(stub)).toBe(true)
+    expect((await statuses(2)).slice(-2)).toEqual([
+      'No files changed this turn.',
+      `Opened pull request #7 for ${branch}: https://github.com/example-org/www-dev/pull/7`,
+    ])
+    expect(gh.map(c => `${c.method} ${c.path.replace(REPO, '')}`)).toEqual([
+      `GET /git/commits/${BASE}`,
+      `GET /git/commits/${C1}`,
+      'POST /git/blobs',
+      'POST /git/trees',
+      'POST /pulls',
+    ])
+    const p2 = (await db.proposalById(proposal.id))!
+    expect([p2.headSha, p2.prNumber]).toEqual([C1, 7])
   })
 
   it('restarts a stopped sandbox from the proposal branch, restoring the kept changes, and tells the agent and the member', async () => {
