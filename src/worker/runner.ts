@@ -32,13 +32,16 @@ import {
   placeUploads,
   poll,
   prepare,
+  readConversation,
   restartNote,
+  resumeNote,
   restore,
   runName,
   SandboxError,
   startCheck,
   startTurn,
   takeSummary,
+  writeConversation,
 } from '../runner/core'
 import type { Judged } from '../runner/core'
 import type { SendMail } from '../email/outbound'
@@ -61,8 +64,10 @@ export interface RunnerInit {
 
 export interface RunnerState {
   init: RunnerInit
-  /** Claude Code's own session id, so later turns `--resume` the conversation; a new one after a restart. */
+  /** Claude Code's own session id, so later turns `--resume` the conversation; a new one after a restart without it. */
   claudeSession: string
+  /** The Claude Code session whose transcript is kept, as of the latest turn's end, for resuming it after a restart. */
+  conversation: string | null
   phase: 'starting' | 'ready' | 'turn' | 'check' | 'failed'
   baseSha: string | null
   /** The session's completed turns. */
@@ -139,6 +144,7 @@ export function runnerClass(config: MisConfig) {
       const s: State = {
         init,
         claudeSession: crypto.randomUUID(),
+        conversation: null,
         phase: 'starting',
         baseSha: null,
         turnsRun: 0,
@@ -186,7 +192,10 @@ export function runnerClass(config: MisConfig) {
         // A proposal make-it-so has committed to continues from its branch: a second session, or a restarted sandbox.
         const proposal = await db.proposalById(s.init.proposalId)
         s.baseSha = await prepare(sb, site, s.init.branch, !!proposal?.headSha)
-        if (s.restarted) await restore(sb, this.kept())
+        if (s.restarted) {
+          await restore(sb, this.kept())
+          if (this.resumes(s)) await writeConversation(sb, s.claudeSession, this.keptConversation())
+        }
         s.phase = 'ready'
         await this.save(s)
         await db.updateSession(id, { lifecycle: 'running', baseSha: s.baseSha })
@@ -208,14 +217,18 @@ export function runnerClass(config: MisConfig) {
           const files = await Promise.all(claimed.attachments.map(async a => ({ name: a.name, type: a.type, data: await db.uploadData(a.id) })))
           content = [...content, ...(await placeUploads(sb, turn, files))]
         }
-        if (s.restarted && s.turnsRun > 0) {
+        const resumed = s.restarted && this.resumes(s)
+        if (resumed) content = [{ type: 'text', text: resumeNote(s.init.branch) }, ...content]
+        else if (s.restarted && s.turnsRun > 0) {
           const earlier = await Promise.all(Array.from({ length: s.turnsRun }, (_, i) => db.turnRequest(id, i + 1)))
           content = [{ type: 'text', text: restartNote(s.init.branch, earlier) }, ...content]
         }
         await startTurn(sb, { site, run: runName(turn), content, claudeSession: s.claudeSession, resume: s.agentTurns > 0 })
         s.active = { turn, fix: 0, check: null, offset: 0, seq: claimed.nextSeq }
         if (s.restarted) {
-          const text = `The sandbox had stopped, so make-it-so restarted it from ${s.init.branch}. The agent starts without this chat's earlier turns, but with their changes.`
+          const text = resumed
+            ? `The sandbox had stopped, so make-it-so restarted it from ${s.init.branch}, and the agent continues this chat.`
+            : `The sandbox had stopped, so make-it-so restarted it from ${s.init.branch}. The agent starts without this chat's earlier turns, but with their changes.`
           await this.append(s, [{ kind: 'status', body: { text, status: 'done' } }])
           s.restarted = false
         }
@@ -262,15 +275,15 @@ export function runnerClass(config: MisConfig) {
         files: judged.entries.map(e => ({ path: e.path, status: e.status })),
         violations: judged.violations,
       })
-      if (judged.violations.length) return this.endTurn(s, 'make-it-so refused some of the changes')
+      if (judged.violations.length) return this.endTurn(s, sb, 'make-it-so refused some of the changes')
       // An unchanged set already on the branch has nothing to commit; one whose commit failed is tried again.
-      if (!judged.changes?.length || (unchanged && s.committed)) return this.endTurn(s)
+      if (!judged.changes?.length || (unchanged && s.committed)) return this.endTurn(s, sb)
       if (!s.checked && checksOf(site).length) {
         await this.append(s, [checkDrafts.started(checksOf(site))])
         return this.startChecking(s, sb, site, 0)
       }
       await this.propose(s, site, sb)
-      return this.endTurn(s)
+      return this.endTurn(s, sb)
     }
 
     /** Start the turn's `i`th check, and poll for it. */
@@ -305,11 +318,11 @@ export function runnerClass(config: MisConfig) {
         s.checked = true
         await this.append(s, [checkDrafts.passed(checks)])
         await this.propose(s, site, sb)
-        return this.endTurn(s)
+        return this.endTurn(s, sb)
       }
       const fixing = a.fix < MAX_FIXES
       await this.append(s, [...checkDrafts.output(run, i, check, r), checkDrafts.failed(check, fixing)])
-      if (!fixing) return this.endTurn(s, `The site's ${check.name} fail with these changes: reply to have the agent try again`)
+      if (!fixing) return this.endTurn(s, sb, `The site's ${check.name} fail with these changes: reply to have the agent try again`)
       a.fix += 1
       a.check = null
       a.offset = 0
@@ -340,8 +353,9 @@ export function runnerClass(config: MisConfig) {
      * Finish the active turn, emailing it to a session started by email; a message sent during it starts the next.
      * `blocked`: what the member should know.
      */
-    private async endTurn(s: State, blocked: string | null = null) {
+    private async endTurn(s: State, sb: Sandbox, blocked: string | null = null) {
       const turn = s.active!.turn
+      await this.keepConversation(s, sb)
       s.turnsRun = turn
       s.active = null
       s.phase = 'ready'
@@ -409,8 +423,11 @@ export function runnerClass(config: MisConfig) {
       s.restarted = true
       s.phase = 'starting'
       s.active = null
-      s.agentTurns = 0
-      s.claudeSession = crypto.randomUUID()
+      // Without a kept conversation, a new Claude Code session.
+      if (!this.resumes(s)) {
+        s.agentTurns = 0
+        s.claudeSession = crypto.randomUUID()
+      }
       await this.save(s)
       await store(this.env.DB).updateSession(s.init.session, {
         attention: 'ok',
@@ -533,6 +550,50 @@ export function runnerClass(config: MisConfig) {
           sql.exec('INSERT INTO kept_changes (path, part, content) VALUES (?, ?, ?)', c.path, part, chunk.buffer)
         }
       }
+    }
+
+    /** Whether a restart resumes the agent's conversation: one was kept for its current Claude Code session. */
+    private resumes(s: State) {
+      return s.conversation === s.claudeSession
+    }
+
+    /**
+     * Keep the agent's conversation as of a turn's end, replacing the previous one, so a restart resumes it; none
+     * if it can't be read (a failure is logged, not the session's). Stored in parts, like the kept change set.
+     */
+    private async keepConversation(s: State, sb: Sandbox) {
+      let gzipped: Uint8Array | null = null
+      try {
+        gzipped = await readConversation(sb, s.claudeSession)
+      } catch (e) {
+        console.error('keeping the conversation failed', s.init.session, e)
+      }
+      const sql = this.conversationTable()
+      sql.exec('DELETE FROM conversation')
+      for (let at = 0, part = 0; gzipped && at < gzipped.length; at += PART_BYTES, part++)
+        sql.exec('INSERT INTO conversation (part, content) VALUES (?, ?)', part, gzipped.slice(at, at + PART_BYTES).buffer)
+      s.conversation = gzipped ? s.claudeSession : null
+    }
+
+    /** The kept conversation, gzipped (`keepConversation`). */
+    private keptConversation(): Uint8Array {
+      const parts = this.conversationTable()
+        .exec<{ content: ArrayBuffer }>('SELECT content FROM conversation ORDER BY part')
+        .toArray()
+        .map(r => new Uint8Array(r.content))
+      const all = new Uint8Array(parts.reduce((n, p) => n + p.length, 0))
+      let at = 0
+      for (const p of parts) {
+        all.set(p, at)
+        at += p.length
+      }
+      return all
+    }
+
+    private conversationTable() {
+      const sql = this.ctx.storage.sql
+      sql.exec('CREATE TABLE IF NOT EXISTS conversation (part INTEGER PRIMARY KEY, content BLOB NOT NULL)')
+      return sql
     }
 
     private changesTable() {

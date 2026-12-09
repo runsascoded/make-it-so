@@ -3,7 +3,7 @@
 import { applyD1Migrations, runDurableObjectAlarm } from 'cloudflare:test'
 import { env } from 'cloudflare:workers'
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
-import { MIS_DIR, turnInput, UPLOADS_DIR } from '../src/runner/core'
+import { conversationFile, MIS_DIR, resumeNote, turnInput, UPLOADS_DIR } from '../src/runner/core'
 import { SITE_DIR } from '../src/runner/events'
 import { store } from '../src/worker/store'
 import { dec, enc, FakeSandbox, fakeSandboxes, ok, sentMail } from './fake-sandbox'
@@ -311,7 +311,6 @@ describe('a session', () => {
       [`git -C ${SITE_DIR} fetch --quiet origin refs/heads/${branch}`]: ok(),
       [`git -C ${SITE_DIR} switch --quiet -c ${branch} FETCH_HEAD`]: ok(),
       [`git -C ${SITE_DIR} rev-parse HEAD`]: ok(`${C1}\n`),
-      [`sh -c mkdir -p "$(dirname "$1")" && cat > "$1" sh ${SITE_DIR}/pages/vision.tsx`]: ok(),
       [`git -C ${SITE_DIR} diff --cached --raw --no-renames -z --no-abbrev ${C1}`]: changed(V2),
     })
     await db.addMessage(session.id, ED, 'Use the smaller version')
@@ -382,6 +381,69 @@ describe('a session', () => {
       [3, 5, 'status', 'No files changed this turn.'],
     ])
     expect(gh).toEqual([])
+  })
+
+  it("resumes the agent's conversation after a restart, from its transcript as of the last turn's end", async () => {
+    const { db, sb, stub, init, journal, session, branch, list, changed } = await setup()
+    // Claude Code appends each turn to its transcript.
+    const play = sb.onSpawn
+    sb.onSpawn = (argv, s) => {
+      play(argv, s)
+      if (argv[0] !== 'mis-turn') return
+      const file = conversationFile(argv[3])
+      s.files.set(file, enc(dec(s.files.get(file) ?? new Uint8Array()) + `{"turn":"${argv[1]}"}\n`))
+    }
+    expect(await stub.run(init)).toBe('started')
+    expect(await runDurableObjectAlarm(stub)).toBe(true)
+    const turn1 = await journal()
+    const claude = sb.spawned[0][3]
+
+    sb.stopped = true
+    sb.calls = []
+    sb.script[list] = changed(V2)
+    Object.assign(sb.script, {
+      [`git -C ${SITE_DIR} fetch --quiet origin refs/heads/${branch}`]: ok(),
+      [`git -C ${SITE_DIR} switch --quiet -c ${branch} FETCH_HEAD`]: ok(),
+      [`git -C ${SITE_DIR} rev-parse HEAD`]: ok(`${C1}\n`),
+      [`git -C ${SITE_DIR} diff --cached --raw --no-renames -z --no-abbrev ${C1}`]: changed(V2),
+    })
+    await db.addMessage(session.id, ED, 'Use the smaller version')
+    expect(await stub.run(init)).toBe('running')
+    expect(await runDurableObjectAlarm(stub)).toBe(true)
+
+    // The kept files, then the transcript, written back; the same Claude Code session resumes, told what's gone.
+    expect(sb.calls.slice(6, 8).map(c => [c.argv.at(-1), c.stdin])).toEqual([
+      [`${SITE_DIR}/pages/vision.tsx`, 'export const photo = "/images/trail.png"\n'],
+      [conversationFile(claude), '{"turn":"1"}\n'],
+    ])
+    expect(sb.spawned[1]).toEqual(['mis-turn', '2', 'claude-opus-5-5', claude, 'resume'])
+    expect(dec(sb.files.get(`${MIS_DIR}/turn-2.in`)!)).toBe(
+      turnInput([
+        { type: 'text', text: resumeNote(branch) },
+        { type: 'text', text: 'Use the smaller version' },
+      ]),
+    )
+    expect(dec(sb.files.get(conversationFile(claude))!)).toBe('{"turn":"1"}\n{"turn":"2"}\n')
+    expect((await journal()).slice(turn1.length, turn1.length + 3).map(([turn, seq, kind, body]) => [turn, seq, kind, (body as { text: string }).text])).toEqual([
+      [2, 0, 'user', 'Use the smaller version'],
+      [2, 1, 'status', 'The agent is working on it.'],
+      [2, 2, 'status', `The sandbox had stopped, so make-it-so restarted it from ${branch}, and the agent continues this chat.`],
+    ])
+
+    // Stopped again: the transcript kept at turn 2's end is the one restored.
+    sb.stopped = true
+    sb.calls = []
+    Object.assign(sb.script, {
+      [`git -C ${SITE_DIR} rev-parse HEAD`]: ok(`${C2}\n`),
+      [`git -C ${SITE_DIR} diff --cached --raw --no-renames -z --no-abbrev ${C2}`]: ok(''),
+    })
+    await db.addMessage(session.id, ED, 'What does the vision page say now?')
+    expect(await stub.run(init)).toBe('running')
+    expect(await runDurableObjectAlarm(stub)).toBe(true)
+    expect([sb.spawned[2], dec(sb.files.get(conversationFile(claude))!)]).toEqual([
+      ['mis-turn', '3', 'claude-opus-5-5', claude, 'resume'],
+      '{"turn":"1"}\n{"turn":"2"}\n{"turn":"3"}\n',
+    ])
   })
 
   it("runs the site's build and tests before committing, and has the agent fix a check that fails", async () => {

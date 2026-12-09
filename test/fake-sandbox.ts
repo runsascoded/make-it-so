@@ -14,7 +14,7 @@ export interface Call {
 }
 
 /**
- * A container that keeps files in memory for `cat`, `tail`, `rm -f` and the runner's file writes, answers other commands
+ * A container that keeps files in memory for `cat`, `head`, `tail`, `rm -f` and the runner's file writes, answers other commands
  * from `script` by their joined argv, and refuses anything unscripted. `onSpawn` plays a detached process, such as
  * an agent turn writing its output.
  */
@@ -30,11 +30,15 @@ export class FakeSandbox implements Sandbox {
   async run(argv: string[], o: RunOptions = {}): Promise<ExecResult> {
     this.calls.push({ argv, ...(o.cwd ? { cwd: o.cwd } : {}), ...(o.stdin ? { stdin: dec(o.stdin) } : {}) })
     const [cmd, a1, a2, a3, a4] = argv
-    if (cmd === 'sh' && a1 === '-c' && a2 === 'cat > "$1"') {
+    if (cmd === 'sh' && a1 === '-c' && (a2 === 'cat > "$1"' || a2 === 'mkdir -p "$(dirname "$1")" && cat > "$1"')) {
       this.files.set(a4, o.stdin!)
       return ok()
     }
     if (cmd === 'cat' && argv.length === 2) return this.files.has(a1) ? ok(this.files.get(a1)!) : fail(1, `cat: ${a1}: No such file`)
+    if (cmd === 'head' && a1 === '-c' && argv.length === 4) {
+      const f = this.files.get(a3)
+      return f ? ok(f.subarray(0, Number(a2))) : fail(1, `head: cannot open '${a3}'`)
+    }
     if (cmd === 'rm' && a1 === '-f' && argv.length === 3) {
       this.files.delete(a2)
       return ok()

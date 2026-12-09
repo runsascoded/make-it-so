@@ -79,6 +79,33 @@ export async function restore(sb: Sandbox, changes: Change[]) {
   }
 }
 
+/** Claude Code's transcript of the agent's conversation, which `--resume` reads: under its projects, by working directory. */
+export const conversationFile = (claudeSession: string) => `${HOME}/.claude/projects/${SITE_DIR.replace(/[^A-Za-z0-9]/g, '-')}/${claudeSession}.jsonl`
+
+/** A larger transcript (photos are inline in it) isn't kept: a restart then starts a new conversation, with `restartNote`. */
+export const CONVERSATION_MAX = 32 << 20
+
+const through = async (data: Uint8Array, t: CompressionStream | DecompressionStream) =>
+  new Uint8Array(await new Response(new Blob([new Uint8Array(data)]).stream().pipeThrough(t)).arrayBuffer())
+
+/** The agent's conversation so far, gzipped, to resume after a restart; null if Claude Code wrote none, or it's too large. */
+export async function readConversation(sb: Sandbox, claudeSession: string): Promise<Uint8Array | null> {
+  const r = await sb.run(['head', '-c', String(CONVERSATION_MAX + 1), conversationFile(claudeSession)])
+  if (r.code !== 0 || !r.stdout.length || r.stdout.length > CONVERSATION_MAX) return null
+  return through(r.stdout, new CompressionStream('gzip'))
+}
+
+/** Put a conversation `readConversation` kept back where Claude Code resumes it, in a restarted sandbox. */
+export async function writeConversation(sb: Sandbox, claudeSession: string, gzipped: Uint8Array) {
+  const data = await through(gzipped, new DecompressionStream('gzip'))
+  await must(sb, 'restoring the conversation', ['sh', '-c', 'mkdir -p "$(dirname "$1")" && cat > "$1"', 'sh', conversationFile(claudeSession)], { stdin: data })
+}
+
+/** What the agent gets first after a restart that kept its conversation: the sandbox's other files are new. */
+export function resumeNote(branch: string): string {
+  return `make-it-so restarted your sandbox, which had stopped. You have this conversation, and the checkout (${branch}) has your changes, but other files from earlier turns, such as the member's earlier uploads, are gone. The member's new message follows.`
+}
+
 /** What the agent gets first after a restart, since the new Claude Code process has none of the session's history. */
 export function restartNote(branch: string, earlier: string[]): string {
   const list = earlier.map(r => `- ${r.replace(/\s+/g, ' ').slice(0, 500)}`).join('\n')

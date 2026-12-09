@@ -2,12 +2,14 @@ import { describe, expect, it } from 'vitest'
 import { validateConfig } from '../src/config'
 import {
   collect,
+  conversationFile,
   judgedDraft,
   MIS_DIR,
   placeUploads,
   poll,
   prepare,
   READ_MAX,
+  readConversation,
   restartNote,
   restore,
   SandboxError,
@@ -16,6 +18,7 @@ import {
   takeSummary,
   turnInput,
   UPLOADS_DIR,
+  writeConversation,
 } from '../src/runner/core'
 import { blocksFor, completeLines, SITE_DIR, toolSummary } from '../src/runner/events'
 import { dec, enc, fail, FakeSandbox, ok } from './fake-sandbox'
@@ -371,6 +374,24 @@ describe('takeSummary', () => {
       [`${'x'.repeat(71)}…`, false],
       [null, false],
       [null, false],
+    ])
+  })
+})
+
+describe('readConversation', () => {
+  it("keeps Claude Code's transcript gzipped, and writes it back where `--resume` reads it", async () => {
+    const id = '9682aff0-e2c7-4093-9248-cfffe3e61bc5'
+    const transcript = `${'{"type":"user"}\n'.repeat(1_000)}{"type":"assistant"}\n`
+    const sb = new FakeSandbox({})
+    expect(await readConversation(sb, id)).toBe(null)
+    sb.files.set(conversationFile(id), enc(transcript))
+    const kept = (await readConversation(sb, id))!
+    const fresh = new FakeSandbox({})
+    await writeConversation(fresh, id, kept)
+    expect([conversationFile(id), kept.length < transcript.length / 10, dec(fresh.files.get(conversationFile(id))!)]).toEqual([
+      `/home/agent/.claude/projects/-home-agent-site/${id}.jsonl`,
+      true,
+      transcript,
     ])
   })
 })
