@@ -55,6 +55,17 @@ export interface SiteConfig {
   /** The site's system prompt: guidance only; the hard limits are enforced outside the model. */
   prompt: string
   limits: SiteLimits
+  /** Requests by email (`specs/email-sessions.md`). */
+  email?: SiteEmail
+}
+
+export interface SiteEmail {
+  /**
+   * The address members write to, lowercase. A new thread starts a session; replies come from it, with a
+   * plus-addressed `Reply-To` naming the session (`www+<session>@…`). Its domain must receive mail into this
+   * Worker's `email()` handler, and send through the deployment's mailer.
+   */
+  address: string
 }
 
 /** Sign-in through the org's existing login host (OA: `login.oa.dev`), as an OIDC client of it. */
@@ -67,6 +78,8 @@ export interface LoginHost {
 
 export interface MisConfig {
   org: string
+  /** The controller's own URL, for links in the email it sends. */
+  url: string | null
   /** Get every scope, ahead of the allowlist. Bootstraps the first publishers and editors. */
   admins: string[]
   /** Absent: the controller signs members in itself, with emailed codes. */
@@ -143,13 +156,13 @@ class Checker {
     } catch {
       return this.fail(`${path}.${key}`, 'expected an absolute URL')
     }
-    return u.protocol === 'https:' || u.hostname === 'localhost' ? v : this.fail(`${path}.${key}`, 'expected an https URL')
+    return u.protocol === 'https:' || u.hostname === 'localhost' || u.hostname === '127.0.0.1' ? v : this.fail(`${path}.${key}`, 'expected an https URL')
   }
 }
 
 function site(c: Checker, raw: unknown, path: string): SiteConfig | undefined {
   if (!isObj(raw)) return c.fail(path, 'expected an object')
-  c.keys(raw, path, ['name', 'url', 'repos', 'base', 'editable', 'commands', 'preview', 'previewHost', 'model', 'prompt', 'limits'])
+  c.keys(raw, path, ['name', 'url', 'repos', 'base', 'editable', 'commands', 'preview', 'previewHost', 'model', 'prompt', 'limits', 'email'])
   const name = c.str(raw, 'name', path)
   const url = c.url(raw, 'url', path)
 
@@ -227,6 +240,17 @@ function site(c: Checker, raw: unknown, path: string): SiteConfig | undefined {
     }
   }
 
+  let email: SiteEmail | undefined
+  if (raw.email !== undefined) {
+    const e = c.obj(raw, 'email', path)
+    if (e) {
+      c.keys(e, `${path}.email`, ['address'])
+      const address = c.str(e, 'address', `${path}.email`, EMAIL)
+      if (address?.includes('+')) c.fail(`${path}.email.address`, "can't contain \"+\": replies are plus-addressed")
+      else if (address) email = { address: address.toLowerCase() }
+    }
+  }
+
   if (!name || !url || !repos || !base || !editable || !commands || !prompt) return undefined
   if (!model) return undefined
   return {
@@ -241,6 +265,7 @@ function site(c: Checker, raw: unknown, path: string): SiteConfig | undefined {
     model,
     prompt,
     limits,
+    ...(email ? { email } : {}),
   }
 }
 
@@ -248,8 +273,9 @@ function site(c: Checker, raw: unknown, path: string): SiteConfig | undefined {
 export function validateConfig(raw: unknown): MisConfig {
   const c = new Checker()
   if (!isObj(raw)) throw new ConfigError(['(root): expected an object'])
-  c.keys(raw, '(root)', ['$schema', 'org', 'admins', 'loginHost', 'sites'])
+  c.keys(raw, '(root)', ['$schema', 'org', 'url', 'admins', 'loginHost', 'sites'])
   const org = c.str(raw, 'org', '(root)')
+  const url = raw.url === undefined ? null : c.url(raw, 'url', '(root)')?.replace(/\/+$/, '')
   const admins = c.strs(raw, 'admins', '(root)', EMAIL)?.map(a => a.toLowerCase())
 
   let loginHost: LoginHost | null = null
@@ -278,8 +304,17 @@ export function validateConfig(raw: unknown): MisConfig {
     }
   }
 
-  if (c.problems.length || !org || !admins) throw new ConfigError(c.problems)
-  return { org, admins, loginHost, sites }
+  const addresses = new Map<string, string>()
+  for (const [id, s] of Object.entries(sites)) {
+    if (!s.email) continue
+    const other = addresses.get(s.email.address)
+    if (other) c.fail(`sites.${id}.email.address`, `${s.email.address} is already site ${other}'s`)
+    addresses.set(s.email.address, id)
+  }
+  if (addresses.size && url === null) c.fail('url', "required when a site takes email: replies link to the session's page")
+
+  if (c.problems.length || !org || !admins || url === undefined) throw new ConfigError(c.problems)
+  return { org, url, admins, loginHost, sites }
 }
 
 /** Parse `make-it-so.jsonc` text (comments and trailing commas allowed), then validate it. */

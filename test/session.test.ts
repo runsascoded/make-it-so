@@ -6,7 +6,7 @@ import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { MIS_DIR, turnInput, UPLOADS_DIR } from '../src/runner/core'
 import { SITE_DIR } from '../src/runner/events'
 import { store } from '../src/worker/store'
-import { dec, enc, FakeSandbox, fakeSandboxes, ok } from './fake-sandbox'
+import { dec, enc, FakeSandbox, fakeSandboxes, ok, sentMail } from './fake-sandbox'
 
 const ED = 'ed@example.org'
 const BASE = 'b'.repeat(40)
@@ -26,6 +26,7 @@ beforeAll(async () => {
 afterEach(() => {
   vi.restoreAllMocks()
   fakeSandboxes.clear()
+  sentMail.length = 0
 })
 
 interface GitHubCall {
@@ -481,6 +482,30 @@ describe('a session', () => {
       'make-it-so is checking that the site builds and its tests pass.',
       'Checked: the site builds and its tests pass.',
       `Committed to ${branch} (${C1.slice(0, 7)}); pull request #7: https://github.com/example-org/www-dev/pull/7`,
+    ])
+  })
+
+  it('emails the end of each turn to the member, when the session started by email', async () => {
+    const { db, stub, init, session } = await setup()
+    await db.addEmailThread({ sessionId: session.id, member: ED, subject: 'Add the trail photo to the vision page' })
+    await db.addEmailMessage({ messageId: 'm1@example.org', sessionId: session.id, direction: 'in' })
+    expect(await stub.run(init)).toBe('started')
+    expect(await runDurableObjectAlarm(stub)).toBe(true)
+    expect(sentMail.map(m => ({ ...m, messageId: m.messageId.replace(/^[a-z0-9]{10}\./, '<id>.') }))).toEqual([
+      {
+        from: '"www" <www@mis.example.org>',
+        to: ED,
+        subject: 'Re: Add the trail photo to the vision page',
+        text: [
+          'Working on turn 1.',
+          `The whole conversation, and every change: https://mis.example.org/s/www/sessions/${session.id}`,
+          'Reply to this email to ask for more, or to answer the agent. (make-it-so, for www)',
+        ].join('\n\n'),
+        replyTo: `www+${session.id}@mis.example.org`,
+        messageId: '<id>.mis@mis.example.org',
+        inReplyTo: 'm1@example.org',
+        references: ['m1@example.org'],
+      },
     ])
   })
 })

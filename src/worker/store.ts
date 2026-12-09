@@ -126,6 +126,12 @@ export interface NewSession {
 /** A user block's body: the member's text, and the files attached to it. */
 const messageBody = (text: string, attachments: Attachment[]) => (attachments.length ? { text, attachments } : { text })
 
+export interface EmailThread {
+  sessionId: string
+  member: string
+  subject: string
+}
+
 export function store(db: D1Database, ids: () => string = newId) {
   /** Attach uploads to their session; `attachable` checked that they're free. */
   const attachStatements = (attachments: Attachment[], sessionId: string) =>
@@ -447,6 +453,69 @@ export function store(db: D1Database, ids: () => string = newId) {
         .prepare('INSERT INTO proposal_events (proposal_id, session_id, created_at, actor, kind, detail) VALUES (?, ?, ?, ?, ?, ?)')
         .bind(proposalId, sessionId, now(), actor, kind, detail === undefined ? null : JSON.stringify(detail))
         .run()
+    },
+
+    /** A session by id alone, for the controller's own use (email threading); members go through `getSession`. */
+    async sessionById(id: string): Promise<Session | null> {
+      const r = await db.prepare('SELECT * FROM sessions WHERE id = ?').bind(id).first<SessionRow>()
+      return r ? session(r) : null
+    },
+
+    /** The session an email thread is, if it's one. */
+    async emailThread(sessionId: string): Promise<EmailThread | null> {
+      const r = await db
+        .prepare('SELECT session_id, member, subject FROM email_threads WHERE session_id = ?')
+        .bind(sessionId)
+        .first<{ session_id: string; member: string; subject: string }>()
+      return r ? { sessionId: r.session_id, member: r.member, subject: r.subject } : null
+    },
+
+    async addEmailThread(t: EmailThread) {
+      await db
+        .prepare('INSERT INTO email_threads (session_id, member, subject, created_at) VALUES (?, ?, ?, ?)')
+        .bind(t.sessionId, t.member, t.subject, now())
+        .run()
+    },
+
+    /**
+     * Record a message in or out of a session's thread. False if its Message-ID was recorded already: a message
+     * delivered twice is taken once.
+     */
+    async addEmailMessage(m: { messageId: string; sessionId: string; direction: 'in' | 'out'; turn?: number }): Promise<boolean> {
+      const r = await db
+        .prepare('INSERT INTO email_messages (message_id, session_id, direction, turn, created_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT DO NOTHING')
+        .bind(m.messageId, m.sessionId, m.direction, m.turn ?? null, now())
+        .run()
+      return r.meta.changes > 0
+    },
+
+    /** Whether the session's thread has had its reply for `turn`. */
+    async emailReplied(sessionId: string, turn: number): Promise<boolean> {
+      const r = await db.prepare("SELECT 1 FROM email_messages WHERE session_id = ? AND direction = 'out' AND turn = ?").bind(sessionId, turn).first()
+      return r !== null
+    },
+
+    async hasEmailMessage(messageId: string): Promise<boolean> {
+      return (await db.prepare('SELECT 1 FROM email_messages WHERE message_id = ?').bind(messageId).first()) !== null
+    },
+
+    /** The session whose thread has any of these Message-IDs, the latest first. */
+    async sessionForMessages(messageIds: string[]): Promise<string | null> {
+      if (!messageIds.length) return null
+      const r = await db
+        .prepare(`SELECT session_id FROM email_messages WHERE message_id IN (${messageIds.map(() => '?').join(', ')}) ORDER BY created_at DESC LIMIT 1`)
+        .bind(...messageIds)
+        .first<{ session_id: string }>()
+      return r?.session_id ?? null
+    },
+
+    /** A thread's Message-IDs, oldest first: a reply's `References`. */
+    async emailMessageIds(sessionId: string, limit = 20): Promise<string[]> {
+      const { results } = await db
+        .prepare('SELECT message_id FROM (SELECT message_id, created_at, rowid FROM email_messages WHERE session_id = ? ORDER BY created_at DESC, rowid DESC LIMIT ?) ORDER BY created_at, rowid')
+        .bind(sessionId, limit)
+        .all<{ message_id: string }>()
+      return results.map(r => r.message_id)
     },
 
     async sessionUsage(sessionId: string): Promise<SessionUsage> {

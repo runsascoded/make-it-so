@@ -40,9 +40,11 @@ import {
   startTurn,
 } from '../runner/core'
 import type { Judged } from '../runner/core'
+import type { SendMail } from '../email/outbound'
 import type { Draft } from '../runner/events'
 import { containerSandbox } from '../runner/sandbox'
 import type { Sandbox } from '../runner/sandbox'
+import { mailFor, replyToTurn } from './email'
 import type { Env } from './env'
 import { INTERCEPTS } from './outbound'
 import type { OutboundProps } from './outbound'
@@ -326,14 +328,33 @@ export function runnerClass(config: MisConfig) {
       await this.append(s, [note.draft])
     }
 
-    /** Finish the active turn; a message sent during it starts the next. `blocked`: what the member should know. */
+    /**
+     * Finish the active turn, emailing it to a session started by email; a message sent during it starts the next.
+     * `blocked`: what the member should know.
+     */
     private async endTurn(s: State, blocked: string | null = null) {
-      s.turnsRun = s.active!.turn
+      const turn = s.active!.turn
+      s.turnsRun = turn
       s.active = null
       s.phase = 'ready'
       s.blocked = blocked
       await this.save(s)
+      await this.emailTurn(s, turn)
       await this.ctx.storage.setAlarm(Date.now())
+    }
+
+    /** The turn's email reply, if the session is an email thread. A failure to send is logged, not the session's. */
+    private async emailTurn(s: State, turn: number) {
+      try {
+        await replyToTurn(this.env, config, s.init.session, turn, this.mailer())
+      } catch (e) {
+        console.error('emailing turn failed', s.init.session, turn, e)
+      }
+    }
+
+    /** How replies are sent; tests substitute a recorder. */
+    protected mailer(): SendMail | null {
+      return mailFor(this.env, config)
     }
 
     /** The container, started (with its egress intercepts) if it isn't running. Tests substitute a scripted one. */
@@ -524,6 +545,7 @@ export function runnerClass(config: MisConfig) {
       await db.updateSession(s.init.session, { lifecycle: 'error', attention: 'blocked', attentionMessage: message.slice(0, 500) })
       s.phase = 'failed'
       await this.save(s)
+      await this.emailTurn(s, turn)
       // Nothing more will run in it; its last judged changes are kept here.
       if (this.ctx.container?.running) await this.ctx.container.destroy()
     }

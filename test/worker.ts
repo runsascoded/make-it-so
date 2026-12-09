@@ -8,10 +8,12 @@ import type { OutboundProps } from '../src/worker/outbound'
 import { runnerClass } from '../src/worker/runner'
 import type { RunnerState } from '../src/worker/runner'
 import type { Sandbox } from '../src/runner/sandbox'
-import { fakeSandboxes } from './fake-sandbox'
+import type { SendMail } from '../src/email/outbound'
+import { fakeSandboxes, sentMail } from './fake-sandbox'
 
 export const TEST_CONFIG = validateConfig({
   org: 'Test Org',
+  url: 'https://mis.example.org',
   admins: ['admin@example.org'],
   sites: {
     www: {
@@ -22,6 +24,7 @@ export const TEST_CONFIG = validateConfig({
       commands: { install: 'pnpm install', dev: 'pnpm dev' },
       preview: 'pages',
       prompt: 'Edit pages.',
+      email: { address: 'www@mis.example.org' },
     },
     // The same repository, with a build and tests for make-it-so to run before it commits.
     checked: {
@@ -36,8 +39,14 @@ export const TEST_CONFIG = validateConfig({
   },
 })
 
-/** The runner, with the scripted sandbox a test registered for the session in place of a container, if any. */
+/** The runner, with the scripted sandbox a test registered for the session in place of a container, if any, and email replies recorded in `sentMail`. */
 export class Runner extends runnerClass(TEST_CONFIG) {
+  protected override mailer(): SendMail {
+    return async m => {
+      sentMail.push(m)
+    }
+  }
+
   protected override async sandbox(s: RunnerState): Promise<Sandbox> {
     const fake = fakeSandboxes.get(s.init.session)
     if (!fake) return super.sandbox(s)

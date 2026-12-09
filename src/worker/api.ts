@@ -9,7 +9,7 @@ import type { MisConfig } from '../config'
 import { subjectOf } from '../github'
 import { invalidScopes, isAdmin, roleFor } from '../scopes'
 import type { Members, Meta, SiteSummary } from '../types'
-import { MAX_ATTACHMENTS, MAX_UPLOAD_BYTES, UPLOAD_TYPES, UPLOADS_PER_DAY, uploadName } from '../uploads'
+import { hasType, MAX_ATTACHMENTS, MAX_UPLOAD_BYTES, UPLOAD_TYPES, UPLOADS_PER_DAY, uploadName } from '../uploads'
 import { devSignInEnabled, mailer } from './auth'
 import type { Gate } from './auth'
 import type { Env } from './env'
@@ -163,14 +163,6 @@ function attachmentIds(body: Record<string, unknown>): string[] {
   return v as string[]
 }
 
-/** Each type's leading bytes: an upload is served as the type it was sent as, so it must be one. */
-const MAGIC: Record<string, (b: Uint8Array) => boolean> = {
-  'image/jpeg': b => b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff,
-  'image/png': b => [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a].every((x, i) => b[i] === x),
-  'image/gif': b => new TextDecoder().decode(b.subarray(0, 4)) === 'GIF8',
-  'image/webp': b => new TextDecoder().decode(b.subarray(0, 4)) === 'RIFF' && new TextDecoder().decode(b.subarray(8, 12)) === 'WEBP',
-  'application/pdf': b => new TextDecoder().decode(b.subarray(0, 5)) === '%PDF-',
-}
 
 /**
  * `POST /api/sites/<site>/uploads`: the file is the body, its type the content type (which a cross-site form can't
@@ -186,7 +178,7 @@ async function uploads(req: Request, env: Env, site: SiteSummary, member: Member
     if (Number(req.headers.get('content-length') ?? 0) > MAX_UPLOAD_BYTES) return tooLarge
     const data = new Uint8Array(await req.arrayBuffer())
     if (data.byteLength > MAX_UPLOAD_BYTES) return tooLarge
-    if (!MAGIC[type](data)) return json({ error: `the file isn't a ${UPLOAD_TYPES[type].slice(1).toUpperCase()}` }, 415)
+    if (!hasType(data, type)) return json({ error: `the file isn't a ${UPLOAD_TYPES[type].slice(1).toUpperCase()}` }, 415)
     if ((await db.countUploadsSince(site.id, member.email, Math.floor(Date.now() / 1000) - DAY_S)) >= UPLOADS_PER_DAY)
       return json({ error: `at most ${UPLOADS_PER_DAY} uploads per day on this site` }, 429)
     let name = ''

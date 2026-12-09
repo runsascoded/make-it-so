@@ -2,6 +2,8 @@
 // this one (scaffolded by `mis init`), next to its `wrangler.jsonc`.
 {
   "org": "Example Org",
+  // The controller's own URL, for links in the email it sends. Required once a site takes email.
+  "url": "http://localhost:4158",
   // Every scope, ahead of the allowlist: they add the first editors and publishers.
   "admins": ["admin@example.org"],
   // Absent or null: members sign in here with emailed codes. Set to use the org's existing login host instead:
@@ -23,6 +25,9 @@
       "preview": "workers-builds",
       "prompt": "You edit Example Org's website for its board members. Change only page content, components, styles and images. Ask before restructuring a page. Hand anything else to a developer.",
       "limits": { "proposalsPerDay": 10 },
+      // Requests by email (`specs/email-sessions.md`): its domain routes mail to this Worker's `email()` handler.
+      // Locally, POST a raw message to /cdn-cgi/handler/email?from=…&to=www@mis.example.org; replies are logged.
+      "email": { "address": "www@mis.example.org" },
     },
     "events": {
       "name": "Example Org events calendar",

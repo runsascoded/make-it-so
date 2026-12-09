@@ -28,6 +28,7 @@ describe('parseConfig', () => {
   it('parses the dev deployment, filling defaults', () => {
     expect(parseConfig(devConfig)).toEqual({
       org: 'Example Org',
+      url: 'http://localhost:4158',
       admins: ['admin@example.org'],
       loginHost: null,
       sites: {
@@ -48,6 +49,7 @@ describe('parseConfig', () => {
           prompt:
             "You edit Example Org's website for its board members. Change only page content, components, styles and images. Ask before restructuring a page. Hand anything else to a developer.",
           limits: { proposalsPerDay: 10, usdPerDay: 10 },
+          email: { address: 'www@mis.example.org' },
         },
         events: {
           name: 'Example Org events calendar',
@@ -69,7 +71,7 @@ describe('parseConfig', () => {
     const { sites, ...rest } = parseConfig(epcConfig)
     const { prompt, ...www } = sites.www
     expect([rest, Object.keys(sites), www, prompt.split('. ')[0]]).toEqual([
-      { org: 'Embankment Preservation Coalition', admins: ['ryan@embankment.org'], loginHost: null },
+      { org: 'Embankment Preservation Coalition', url: null, admins: ['ryan@embankment.org'], loginHost: null },
       ['www'],
       {
         name: 'embankment.org',
@@ -97,7 +99,7 @@ describe('parseConfig', () => {
     const { sites, ...rest } = parseConfig(hccsConfig)
     const { prompt, ...www } = sites.www
     expect([rest, Object.keys(sites), www, prompt.split('. ')[0]]).toEqual([
-      { org: 'Hudson County Complete Streets', admins: ['ryanw@hudcostreets.org'], loginHost: null },
+      { org: 'Hudson County Complete Streets', url: null, admins: ['ryanw@hudcostreets.org'], loginHost: null },
       ['www'],
       {
         name: 'Hudson County Complete Streets website',
@@ -189,5 +191,16 @@ describe('parseConfig', () => {
       'site-preview.acct.workers.dev',
       'site-preview.acct.workers.dev',
     ])
+  })
+
+  it('takes an email address per site, each its own and without a plus, with the URL replies link to', () => {
+    const mail = (address: string) => ({ ...site, email: { address } })
+    expect(problems({ org: 'O', admins: [], sites: { www: mail('www@mis.example.org'), events: mail('WWW@mis.example.org'), docs: mail('docs+x@mis.example.org') } })).toEqual([
+      'sites.docs.email.address: can\'t contain "+": replies are plus-addressed',
+      'sites.events.email.address: www@mis.example.org is already site www\'s',
+      "url: required when a site takes email: replies link to the session's page",
+    ])
+    const config = validateConfig({ org: 'O', url: 'https://mis.example.org/', admins: [], sites: { www: mail('WWW@mis.example.org') } })
+    expect([config.url, config.sites.www.email]).toEqual(['https://mis.example.org', { address: 'www@mis.example.org' }])
   })
 })

@@ -2,6 +2,7 @@
 import { WorkerEntrypoint } from 'cloudflare:workers'
 import config from 'virtual:make-it-so/config'
 import { createApp } from './app'
+import { emailDeps, handleEmail } from './email'
 import type { Env } from './env'
 import { handleOutbound } from './outbound'
 import type { OutboundProps } from './outbound'
@@ -23,4 +24,12 @@ export class Outbound extends WorkerEntrypoint<Env, OutboundProps> {
 /** The session Durable Object (`runner.ts`), bound as `RUNNERS`. */
 export const Runner = runnerClass(config)
 
-export default createApp(config)
+const app = createApp(config)
+
+export default {
+  fetch: app.fetch,
+  /** Email Routing's messages to the sites' addresses (`email.ts`). */
+  async email(message, env) {
+    await handleEmail(message, env, config, emailDeps(env, config))
+  },
+} satisfies ExportedHandler<Env>

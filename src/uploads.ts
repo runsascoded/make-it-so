@@ -42,3 +42,15 @@ export function uploadName(name: string, type: string): string {
     .slice(0, 80 - ext.length)
   return `${base || 'upload'}${ext}`
 }
+
+/** Each type's leading bytes. */
+const MAGIC: Record<string, (b: Uint8Array) => boolean> = {
+  'image/jpeg': b => b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff,
+  'image/png': b => [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a].every((x, i) => b[i] === x),
+  'image/gif': b => new TextDecoder().decode(b.subarray(0, 4)) === 'GIF8',
+  'image/webp': b => new TextDecoder().decode(b.subarray(0, 4)) === 'RIFF' && new TextDecoder().decode(b.subarray(8, 12)) === 'WEBP',
+  'application/pdf': b => new TextDecoder().decode(b.subarray(0, 5)) === '%PDF-',
+}
+
+/** Whether `data` starts as a file of `type` does: an upload is served as the type it was sent as, so it must be one. */
+export const hasType = (data: Uint8Array, type: string) => MAGIC[type]?.(data) ?? false

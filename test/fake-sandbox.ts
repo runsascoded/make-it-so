@@ -1,4 +1,5 @@
 // A scripted sandbox, for the runner's steps (`test/runner.test.ts`) and whole sessions (`test/session.test.ts`).
+import type { Outgoing } from '../src/email/outbound'
 import type { ExecResult, RunOptions, Sandbox } from '../src/runner/sandbox'
 
 export const enc = (s: string) => new TextEncoder().encode(s)
@@ -58,3 +59,6 @@ export class FakeSandbox implements Sandbox {
 
 /** Fake sandboxes for whole-session tests, by session id; the test worker's runner uses one when it's registered. */
 export const fakeSandboxes = new Map<string, FakeSandbox>()
+
+/** Email replies the test worker's runners sent, in order. */
+export const sentMail: Outgoing[] = []
