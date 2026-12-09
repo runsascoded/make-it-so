@@ -278,6 +278,12 @@ describe('a session', () => {
       'POST /git/trees',
       'POST /pulls',
     ])
+    // Titled with, and quoting, the request that started the proposal, not the message the PR opened at.
+    const { title, body } = gh.at(-1)!.body as { title: string; body: string }
+    expect([title, body]).toEqual([
+      'Add the trail photo to the vision page',
+      `Requested by ed in make-it-so session \`${init.session}\`:\n\n> Add the trail photo to the vision page\n\nmake-it-so commits each turn of the session to this branch.`,
+    ])
     const p2 = (await db.proposalById(proposal.id))!
     expect([p2.headSha, p2.prNumber]).toEqual([C1, 7])
   })

@@ -432,12 +432,14 @@ export function runnerClass(config: MisConfig) {
         }
         let pr = proposal.prNumber === null ? null : { number: proposal.prNumber, url: `https://github.com/${repo}/pull/${proposal.prNumber}` }
         if (!pr) {
-          const quoted = request.slice(0, 2_000).split('\n').map(l => `> ${l}`).join('\n')
+          // The request that started the session, even when the PR opens at a later turn.
+          const first = turn === 1 ? request : await db.turnRequest(id, 1)
+          const quoted = first.slice(0, 2_000).split('\n').map(l => `> ${l}`).join('\n')
           pr = await openPullRequest(gh, {
             repo,
             branch: proposal.branch,
             base: site.base,
-            title: proposal.title ?? subjectOf(request),
+            title: proposal.title ?? subjectOf(first),
             body: [
               `Requested by ${s.init.member.split('@')[0]} in make-it-so session \`${id}\`:`,
               quoted,
