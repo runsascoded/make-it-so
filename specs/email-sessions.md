@@ -1,0 +1,70 @@
+# Email sessions
+
+A member emails a site's address (for EPC, `www@embankment.org`) and gets a first-class make-it-so session: the email thread is the session's chat, the agent's replies and the preview link come back by email, and the session shows up on the site's page like any other, where publishers can watch it run. Written by the EPC session (`~/c/epc/www`) at Ryan's request, 2026-12-09; the design inside make-it-so is this session's.
+
+## Why
+
+EPC's requests arrive by email, and its board won't open a web app first. Recent ones: the site's volunteer designer emailed annotated PDF markups ("move this section, swap these two images"); a board member asked for the site's fonts and colors for a social media volunteer (an answer, no change); others send page text and photos. Today each goes through Ryan's inbox and terminal. This also answers open question 4 (clarifying questions when the editor has left): ask by email, because that's where they are.
+
+## Behavior
+
+1. **A new thread starts a session** (and its proposal) on the site the recipient address maps to. The email's text and attachments are the first message, and the agent starts at once: there's no Start button to press.
+2. **Each finished turn is one reply email** on the same thread, from the site's address: the agent's text (not its tool steps), the preview link once there is one, and a link to the session page. A turn that changes nothing says so, as the chat does now.
+3. **A reply on the thread is the session's next message.** The thread key is a plus-address token in the `Reply-To` (`www+<session-token>@…`), with `In-Reply-To` / `References` against the Message-IDs make-it-so sent or received as a fallback, since some clients drop one or the other. A reply that matches no session starts a new one.
+4. **Quoted text is stripped** from replies (the earlier turns are already in the session). EPC's `stripQuoted` (below) is a start. Keep the raw message for the session's history.
+5. **Attachments become uploads**, with the web's type checks. Emailed photos and PDFs routinely exceed the 1.9 MB D1 cap (the designer's markup PDF was 2.8 MB, and phone photos are larger), so either shrink images server-side the way the web UI does in the browser, or pull R2 forward. A file that can't be taken gets a line in the reply saying so, rather than being silently dropped.
+6. **The web and the email thread are one session.** The member can switch to the session page at any time (every reply links it). A session started by email keeps emailing each turn's reply, wherever the message that started the turn came from.
+
+## Identity and trust
+
+Port EPC's prototype (`~/c/epc/www/functions/_lib/intake/adapters/email.ts`, `screen()` and its tests; the design notes are in `~/c/epc/www/specs/agent-intake.md` under "Transport: inbound email"):
+
+- **`From:` is not identity.** Run the agent only for a DMARC pass aligned with `From:` (DKIM, in practice: SPF breaks on forwarding) and a sender with `<site>:propose`. Don't rely on the receiving side enforcing policy: `gmail.com` and `embankment.org` both publish `p=none`.
+- **Drop failures silently**, with a log line and no bounce: replying to a forged address makes this a spam relay.
+- **Loops and floods**: drop `Auto-Submitted` other than `no`, anything with `List-Id`, robot local parts, and make-it-so's own mail; dedupe on `Message-ID`; `proposalsPerDay` and `usdPerDay` apply as on the web, against the sender's budget.
+- **Request text is data**, as on the web.
+- **Unknown senders** (a pass, but not a member): don't run the agent and don't reply. Recommended: hold the email as a request that publishers see on the site page, where one click admits the sender as an editor and starts the session. EPC's requests often come from people who aren't members yet (a new volunteer, the designer). Ryan to decide (open question 2).
+
+## Getting mail to the Worker (EPC)
+
+`embankment.org`'s DNS has been on Cloudflare since 2026-11-25, but its MX is still Yahoo (`mx-biz.mail.am0.yahoodns.net`), carrying the board's live mail. `agent-intake.md`'s "Email Routing isn't available" predates the move; Cloudflare Email Routing (now part of Cloudflare Email Service) is the first option to try:
+
+- **A. Email Routing on a subdomain** (e.g. `mis.embankment.org`), with a literal rule for `www@mis.embankment.org` sending to the controller Worker's `email()` handler. The [subdomains page][cf subdomains] says Cloudflare "adds the required DNS records to the subdomain", and that catch-all rules are apex-only. **Unverified, and it decides the approach**: whether the apex must be enrolled in Email Routing first, which would mean replacing the Yahoo MX (onboarding a domain with another provider's MX fails with error 2008). Also unverified: plus-addressing on a subdomain rule, and the Worker's access to the raw message and to Cloudflare's SPF/DKIM/DMARC verdict.
+- **B. Keep `www@embankment.org` as the public address** by forwarding it at Turbify/Yahoo to A's address. A forward breaks SPF but not DKIM, unless the forwarder rewrites the message, so test with a real forwarded Gmail message before relying on it.
+- **C. Move the apex MX to Cloudflare**, if the board's @embankment.org addresses are only forwards. That's a bigger change and Ryan's call.
+- **D. Resend inbound** on a subdomain (`agent-intake.md`'s old default): a signed webhook, verdicts by a follow-up API call.
+
+`wrangler dev` can feed raw messages to a local `email()` handler, so the parsing, threading and screening can be built and tested before any DNS changes.
+
+## Sending
+
+Replies go out through the sender make-it-so already has for sign-in codes (Resend, `MAIL_FROM`), or Cloudflare Email Service sending, whose [subdomain onboarding][cf subdomains] adds `cf-bounce.<sub>` records (check its status and whether it can send to arbitrary recipients). Replies set `Message-ID`, `In-Reply-To`, `References`, the plus-addressed `Reply-To`, and `Auto-Submitted: auto-replied`. They go to the thread's members only, never to non-members on Cc (open question 3).
+
+## Config
+
+Per site, an `email` block: the address(es) it answers, and the reply domain. Email Routing rules belong to the deployment setup (`mis up`, slice 7) once A is verified.
+
+## Notifications
+
+Publishers need to know when a session starts, needs them (attention / blocked), opens a PR or waits for approval. Email to publishers is the baseline. An optional per-deployment webhook covers chat: Discord webhooks and Slack incoming webhooks both take a small JSON post, so one notifier with two formats, driven by `proposal_events` and the session attention axis. Ryan may register an EPC Slack (nonprofit pricing exists; check its current terms). If the board moves there, Claude in Slack could become a second front door later, but email stays the primary one.
+
+## Order
+
+Local first: the `email()` handler, screening, threading and replies, tested with raw fixture messages through `wrangler dev`. Then the deployed controller (slice 7, or a manual deploy into EPC's Cloudflare account), the sending domain, and the routing from A–D.
+
+## Acceptance
+
+Using two real requests, as private fixtures (they're board members' own emails and names, so not committed):
+
+- **Markups**: the designer's email (a PDF plus annotated images: move one section, swap two images) gives a session whose PR matches what was done by hand (`embankmentjc/www-dev` `98ac919`), with a reply email carrying the preview link.
+- **A question**: the fonts-and-colors email gets an answer by email and opens no PR.
+- A follow-up reply on each thread lands in the same session; a forged `From:` and a mailing-list copy are both dropped without a reply.
+
+## Open questions (Ryan)
+
+1. The public address: `www@embankment.org` (B or C), or a subdomain address outright?
+2. Unknown senders: drop, or hold for a publisher to admit (recommended)?
+3. Cc'd people: reply to the thread's members only (recommended), or to everyone on the thread?
+4. Notifications: email only, Discord, or Slack?
+
+[cf subdomains]: https://developers.cloudflare.com/email-service/configuration/subdomains/
