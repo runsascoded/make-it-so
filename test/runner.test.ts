@@ -307,6 +307,11 @@ describe('collecting the changes', () => {
       { kind: 'status', body: { text: 'No files changed yet.', status: 'done' } },
     ])
   })
+
+  it("reports a turn that left the previous turn's change set as it was", () => {
+    const judged = { entries: [{ oldMode: '100644', newMode: '100644', newSha: 'b'.repeat(40), status: 'M', path: 'pages/a.tsx' }], violations: [], changes: [] }
+    expect(judgedDraft(judged, true)).toEqual({ kind: 'status', body: { text: 'No files changed this turn.', status: 'done' } })
+  })
 })
 
 describe("Claude Code's events", () => {

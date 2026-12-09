@@ -206,6 +206,21 @@ describe('a session', () => {
       ['commit', { turn: 2, sha: C2 }],
     ])
     expect((await db.proposalById(proposal.id))!.headSha).toBe(C2)
+
+    // A turn that changes nothing says so, rather than listing the session's files again, and commits nothing.
+    gh.length = 0
+    const turns12 = await journal()
+    await db.addMessage(session.id, ED, 'What does the vision page say now?')
+    expect(await stub.run(init)).toBe('running')
+    expect(await runDurableObjectAlarm(stub)).toBe(true)
+    expect((await journal()).slice(turns12.length)).toEqual([
+      [3, 0, 'user', { text: 'What does the vision page say now?' }],
+      [3, 1, 'status', { text: 'The agent is working on it.', status: 'working' }],
+      [3, 2, 'agent', { text: 'Working on turn 3.' }],
+      [3, 3, 'status', finished],
+      [3, 4, 'status', { text: 'No files changed this turn.', status: 'done' }],
+    ])
+    expect([gh, (await db.proposalById(proposal.id))!.headSha]).toEqual([[], C2])
   })
 
   it('restarts a stopped sandbox from the proposal branch, restoring the kept changes, and tells the agent and the member', async () => {

@@ -11,6 +11,7 @@
  * GitHub access, committed to the proposal's branch, whose PR opens with the first commit.
  */
 import { DurableObject } from 'cloudflare:workers'
+import { sameChanges } from '../changes'
 import type { Change } from '../changes'
 import type { MisConfig, SiteConfig } from '../config'
 import { commitChanges, commitIdentity, gitHub, GitHubError, openPullRequest, subjectOf } from '../github'
@@ -46,6 +47,8 @@ export interface RunnerState {
   /** Restarts of a stopped sandbox; the latest is told to the agent and the member at the next turn's start. */
   restarts: number
   restarted: boolean
+  /** Whether the kept change set is on the proposal's branch: a turn that changes nothing then commits nothing. */
+  committed: boolean
   active: { turn: number; offset: number; seq: number } | null
 }
 
@@ -88,6 +91,7 @@ export function runnerClass(config: MisConfig) {
         agentTurns: 0,
         restarts: 0,
         restarted: false,
+        committed: false,
         active: null,
       }
       await this.ctx.storage.put('state', s)
@@ -167,11 +171,13 @@ export function runnerClass(config: MisConfig) {
       const p = await poll(sb, a.turn, a.offset)
       const drafts: Draft[] = [...p.drafts]
       let judged: Judged | null = null
+      let unchanged = false
       if (p.exit !== null) {
         if (p.exit !== 0)
           drafts.push({ kind: 'status', body: { text: `The agent exited with status ${p.exit}: ${p.stderr.trim() || '(no output)'}`, status: 'error' } })
         judged = await collect(sb, site, s.baseSha!)
-        drafts.push(judgedDraft(judged))
+        unchanged = a.turn > 1 && !!judged.changes?.length && sameChanges(this.kept(), judged.changes)
+        drafts.push(judgedDraft(judged, unchanged))
       }
       await db.appendBlocks(id, a.turn, a.seq, drafts)
       a.offset += p.consumed
@@ -188,8 +194,11 @@ export function runnerClass(config: MisConfig) {
         files: judged.entries.map(e => ({ path: e.path, status: e.status })),
         violations: judged.violations,
       })
-      if (judged.changes?.length) {
-        await db.appendBlocks(id, a.turn, a.seq, [await this.commit(s, site, a.turn, judged.changes)])
+      // An unchanged set already on the branch has nothing to commit; one whose commit failed is tried again.
+      if (judged.changes?.length && !(unchanged && s.committed)) {
+        const note = await this.commit(s, site, a.turn, judged.changes)
+        s.committed = note.committed
+        await db.appendBlocks(id, a.turn, a.seq, [note.draft])
         a.seq += 1
       }
       s.turnsRun = a.turn
@@ -260,12 +269,15 @@ export function runnerClass(config: MisConfig) {
      * failures are reported in the chat rather than failing the session: the change set is kept, and the next turn's
      * commit includes it.
      */
-    private async commit(s: State, site: SiteConfig, turn: number, changes: Change[]): Promise<Draft> {
+    private async commit(s: State, site: SiteConfig, turn: number, changes: Change[]): Promise<{ draft: Draft; committed: boolean }> {
       const token = this.env.GITHUB_TOKEN
       if (!token)
         return {
-          kind: 'status',
-          body: { text: 'Not committed: this deployment has no GitHub access yet (`GITHUB_TOKEN`). The changes are kept.', status: 'done' },
+          draft: {
+            kind: 'status',
+            body: { text: 'Not committed: this deployment has no GitHub access yet (`GITHUB_TOKEN`). The changes are kept.', status: 'done' },
+          },
+          committed: false,
         }
       const db = store(this.env.DB)
       const id = s.init.session
@@ -284,7 +296,7 @@ export function runnerClass(config: MisConfig) {
           author: await commitIdentity(s.init.member, this.env.SESSION_SECRET),
           message: `${subjectOf(request)}\n\nmake-it-so session ${id}, turn ${turn}.\n\nCo-Authored-By: Claude <noreply@anthropic.com>\n`,
         })
-        if (!committed) return { kind: 'status', body: { text: 'Nothing new to commit since the last turn.', status: 'done' } }
+        if (!committed) return { draft: { kind: 'status', body: { text: 'Nothing new to commit since the last turn.', status: 'done' } }, committed: true }
         const preview = previewUrl(site, proposal.branch)
         // Recorded before the PR, so a failure opening it doesn't strand the commit: the next turn builds on it.
         await db.recordCommit(proposal.id, { headSha: committed.sha, previewUrl: preview })
@@ -309,10 +321,10 @@ export function runnerClass(config: MisConfig) {
         }
         const lines = [`Committed to ${proposal.branch} (${committed.sha.slice(0, 7)}); pull request #${pr.number}: ${pr.url}`]
         if (preview) lines.push(`Preview, once it builds (a few minutes): ${preview}`)
-        return { kind: 'status', body: { text: lines.join('\n'), status: 'done' } }
+        return { draft: { kind: 'status', body: { text: lines.join('\n'), status: 'done' } }, committed: true }
       } catch (e) {
         if (!(e instanceof GitHubError)) throw e
-        return { kind: 'status', body: { text: `Couldn't commit to GitHub (${e.message}). The changes are kept.`, status: 'error' } }
+        return { draft: { kind: 'status', body: { text: `Couldn't commit to GitHub (${e.message}). The changes are kept.`, status: 'error' } }, committed: false }
       }
     }
 

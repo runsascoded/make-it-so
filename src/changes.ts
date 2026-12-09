@@ -30,6 +30,18 @@ export interface Change {
   content: Uint8Array | null
 }
 
+/** Whether two change sets write the same files with the same bytes, and delete the same files. */
+export function sameChanges(a: Change[], b: Change[]): boolean {
+  if (a.length !== b.length) return false
+  const byPath = new Map(a.map(c => [c.path, c.content]))
+  return b.every(c => {
+    if (!byPath.has(c.path)) return false
+    const other = byPath.get(c.path)!
+    if (c.content === null || other === null) return c.content === other
+    return c.content.length === other.length && c.content.every((x, i) => x === other[i])
+  })
+}
+
 export const MAX_FILES = 200
 export const MAX_FILE_BYTES = 10 << 20
 export const MAX_TOTAL_BYTES = 25 << 20

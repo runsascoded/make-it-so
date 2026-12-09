@@ -221,8 +221,12 @@ export async function collect(sb: Sandbox, site: SiteConfig, base: string): Prom
   return big.length ? { entries, violations: big, changes: null } : { entries, violations: [], changes }
 }
 
-/** The journal's account of a collection: a status block with a line per file or refusal. */
-export function judgedDraft(j: Judged): Draft {
+/**
+ * The journal's account of a collection: a status block with a line per file or refusal. `unchanged`: the set is
+ * the one the previous turn kept, so the turn changed nothing, and listing the session's files again would read as if
+ * it had.
+ */
+export function judgedDraft(j: Judged, unchanged = false): Draft {
   if (j.violations.length)
     return {
       kind: 'status',
@@ -231,6 +235,7 @@ export function judgedDraft(j: Judged): Draft {
         status: 'error',
       },
     }
+  if (unchanged) return { kind: 'status', body: { text: 'No files changed this turn.', status: 'done' } }
   if (!j.entries.length) return { kind: 'status', body: { text: 'No files changed yet.', status: 'done' } }
   const verb = { A: 'added', D: 'deleted', M: 'changed', T: 'changed' } as Record<string, string>
   return {

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { MAX_FILES, parseRawDiff, sizeViolations, violations } from '../src/changes'
+import { MAX_FILES, parseRawDiff, sameChanges, sizeViolations, violations } from '../src/changes'
 import type { RawEntry } from '../src/changes'
 import type { EditableRule } from '../src/config'
 
@@ -216,5 +216,19 @@ describe('raw diff parsing', () => {
     expect(() => parseRawDiff(`:000000 100644 ${ZERO} ${B} A\0pages/a.tsx`)).toThrow(
       'raw diff output must be NUL-terminated header and path pairs',
     )
+  })
+})
+
+describe('sameChanges', () => {
+  it('compares change sets by path, bytes and deletion, in any order', () => {
+    const a = { path: 'a.tsx', content: new TextEncoder().encode('x') }
+    const b = { path: 'b.tsx', content: null }
+    expect([
+      sameChanges([a, b], [b, { path: 'a.tsx', content: new TextEncoder().encode('x') }]),
+      sameChanges([a, b], [a, { path: 'b.tsx', content: new Uint8Array() }]),
+      sameChanges([a], [{ path: 'a.tsx', content: new TextEncoder().encode('y') }]),
+      sameChanges([a], [a, b]),
+      sameChanges([], []),
+    ]).toEqual([true, false, false, false, true])
   })
 })
