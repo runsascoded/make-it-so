@@ -74,13 +74,17 @@ function fakeGitHub(pullFailures = 0) {
   return calls
 }
 
-/** A session with an attachment on its first message, a scripted sandbox for it, and a fake GitHub. */
-async function setup(pullFailures = 0) {
+/**
+ * A session with an attachment on its first message, a scripted sandbox for it, and a fake GitHub. On site
+ * `checked`, make-it-so runs a build and tests after each turn that changes files; the checks named in `failing`
+ * (`pnpm build`, `pnpm test`) fail.
+ */
+async function setup(pullFailures = 0, site = 'www') {
   const gh = fakeGitHub(pullFailures)
   const db = store(env.DB)
   const upload = await db.addUpload({ site: 'www', member: ED, name: 'trail.png', type: 'image/png', data: PNG })
   const { session, proposal } = await db.createSession({
-    site: 'www',
+    site,
     viewer: { email: ED, publisher: false },
     title: null,
     prompt: 'Add the trail photo to the vision page',
@@ -101,8 +105,15 @@ async function setup(pullFailures = 0) {
     [`git -C ${SITE_DIR} cat-file blob ${V1}`]: ok('export const photo = "/images/trail.png"\n'),
     [`git -C ${SITE_DIR} cat-file blob ${V2}`]: ok('export const photo = "/images/trail-small.png"\n'),
   })
-  // Each turn: some text, then its result, then the exit status.
-  sb.onSpawn = ([, turn], s) => {
+  const failing = new Set<string>()
+  // Each turn: some text, then its result, then the exit status. Each check: its output, then its exit status.
+  sb.onSpawn = ([cmd, turn, command], s) => {
+    if (cmd === 'mis-check') {
+      const fails = failing.has(command)
+      s.files.set(`${MIS_DIR}/check-${turn}.out`, enc(fails ? `\x1b[31mFAIL\x1b[39m test/og.test.ts > every section has a card\n` : 'ok\n'))
+      s.files.set(`${MIS_DIR}/check-${turn}.exit`, enc(fails ? '1\n' : '0\n'))
+      return
+    }
     s.files.set(
       `${MIS_DIR}/turn-${turn}.out`,
       enc(
@@ -114,10 +125,10 @@ async function setup(pullFailures = 0) {
   }
   fakeSandboxes.set(session.id, sb)
   const stub = env.RUNNERS!.get(env.RUNNERS!.idFromName(session.id))
-  const init = { session: session.id, site: 'www', member: ED, proposalId: proposal.id, branch }
+  const init = { session: session.id, site, member: ED, proposalId: proposal.id, branch }
   const journal = async () => (await db.journal(session.id)).map(b => [b.turn, b.seq, b.kind, b.body])
   const finished = { text: 'The agent finished its turn.', status: 'done', numTurns: 2, durationMs: 9_000 }
-  return { gh, db, sb, stub, init, journal, upload, session, proposal, branch, list, changed, finished }
+  return { gh, db, sb, stub, init, journal, upload, session, proposal, branch, list, changed, finished, failing }
 }
 
 describe('a session', () => {
@@ -358,5 +369,112 @@ describe('a session', () => {
       [3, 5, 'status', 'No files changed this turn.'],
     ])
     expect(gh).toEqual([])
+  })
+
+  it("runs the site's build and tests before committing, and has the agent fix a check that fails", async () => {
+    const { gh, db, sb, stub, init, journal, session, branch, list, changed, finished, failing } = await setup(0, 'checked')
+    failing.add('pnpm test')
+    const play = sb.onSpawn
+    sb.onSpawn = (argv, s) => {
+      play(argv, s)
+      // The fix changes the file again, and the tests pass on it.
+      if (argv[0] === 'mis-turn' && argv[1] === '1-1') {
+        s.script[list] = changed(V2)
+        failing.clear()
+      }
+    }
+    expect(await stub.run(init)).toBe('started')
+    // The turn, then each check and the fix, a step each, until the commit.
+    for (let i = 0; i < 6; i++) expect(await runDurableObjectAlarm(stub)).toBe(true)
+    const claude = sb.spawned[0][3]
+    expect(sb.spawned).toEqual([
+      ['mis-turn', '1', 'claude-opus-5-5', claude, 'new'],
+      ['mis-check', '1-0', 'pnpm build'],
+      ['mis-check', '1-1', 'pnpm test'],
+      ['mis-turn', '1-1', 'claude-opus-5-5', claude, 'resume'],
+      ['mis-check', '1-1-0', 'pnpm build'],
+      ['mis-check', '1-1-1', 'pnpm test'],
+    ])
+    expect(dec(sb.files.get(`${MIS_DIR}/turn-1-1.in`)!)).toBe(
+      turnInput([
+        {
+          type: 'text',
+          text: "make-it-so ran the site's tests (`pnpm test`) on your changes, and it failed (exit 1). The end of its output:\n\n```\nFAIL test/og.test.ts > every section has a card\n```\n\nFix what your changes broke, without changing or skipping the check. If the failure isn't caused by your changes, say so instead. Your last message goes to the member, who was told only that the check failed.",
+        },
+      ]),
+    )
+    const checking = { text: 'make-it-so is checking that the site builds and its tests pass.', status: 'working' }
+    expect((await journal()).slice(1)).toEqual([
+      [1, 1, 'status', { text: 'The agent is working on it.', status: 'working' }],
+      [1, 2, 'agent', { text: 'Working on turn 1.' }],
+      [1, 3, 'status', finished],
+      [1, 4, 'status', { text: 'Changed files:\n- pages/vision.tsx (changed)', status: 'done' }],
+      [1, 5, 'status', checking],
+      [1, 6, 'tool', { text: 'make-it-so ran pnpm test', tool: 'check', id: 'check-1-1' }],
+      [1, 7, 'tool', { text: 'FAIL test/og.test.ts > every section has a card', result: 'check-1-1', isError: true }],
+      [1, 8, 'status', { text: "The site's tests fail with these changes, so the agent is fixing that first.", status: 'working' }],
+      [1, 9, 'agent', { text: 'Working on turn 1-1.' }],
+      [1, 10, 'status', finished],
+      [1, 11, 'status', checking],
+      [1, 12, 'status', { text: 'Checked: the site builds and its tests pass.', status: 'done' }],
+      [1, 13, 'status', { text: `Committed to ${branch} (${C1.slice(0, 7)}); pull request #7: https://github.com/example-org/www-dev/pull/7`, status: 'done' }],
+    ])
+    // One commit, of the fixed file.
+    expect(gh.filter(c => c.path.endsWith('/git/blobs')).map(c => atob((c.body as { content: string }).content))).toEqual([
+      'export const photo = "/images/trail-small.png"\n',
+    ])
+    expect((await db.events(init.proposalId)).map(e => [e.kind, e.detail && JSON.parse(e.detail)]).slice(2, 4)).toEqual([
+      ['patch', { turn: 1, files: [{ path: 'pages/vision.tsx', status: 'M' }], violations: [] }],
+      ['patch', { turn: 1, fix: 1, files: [{ path: 'pages/vision.tsx', status: 'M' }], violations: [] }],
+    ])
+    expect(await runDurableObjectAlarm(stub)).toBe(true)
+    const after = (await db.getSession(session.id, 'checked', { email: ED, publisher: false }))!
+    expect([after.attention, after.attentionMessage]).toEqual(['attention', 'Waiting for your next message'])
+  })
+
+  it('proposes nothing while a check still fails after the fixes, and checks the kept changes again at the next turn', async () => {
+    const { gh, db, sb, stub, init, journal, session, branch, failing } = await setup(0, 'checked')
+    failing.add('pnpm test')
+    expect(await stub.run(init)).toBe('started')
+    // The turn, then build, tests and a fix, twice, then build and tests a last time; then waiting.
+    for (let i = 0; i < 10; i++) expect(await runDurableObjectAlarm(stub)).toBe(true)
+    expect(sb.spawned.map(a => a.slice(0, 2).join(' '))).toEqual([
+      'mis-turn 1',
+      'mis-check 1-0',
+      'mis-check 1-1',
+      'mis-turn 1-1',
+      'mis-check 1-1-0',
+      'mis-check 1-1-1',
+      'mis-turn 1-2',
+      'mis-check 1-2-0',
+      'mis-check 1-2-1',
+    ])
+    const texts = async () => (await journal()).map(([, , , body]) => (body as { text: string }).text)
+    expect((await texts()).slice(-4)).toEqual([
+      'make-it-so is checking that the site builds and its tests pass.',
+      'make-it-so ran pnpm test',
+      'FAIL test/og.test.ts > every section has a card',
+      "The site's tests fail with these changes, so they aren't proposed. They're kept: reply to have the agent try again, or ask a developer.",
+    ])
+    expect(gh).toEqual([])
+    const blocked = (await db.getSession(session.id, 'checked', { email: ED, publisher: false }))!
+    expect([blocked.attention, blocked.attentionMessage]).toEqual(['blocked', "The site's tests fail with these changes: reply to have the agent try again"])
+
+    // The member asks again; the agent changes nothing more, the tests pass this time, and the kept changes go in.
+    failing.clear()
+    const before = (await journal()).length
+    await db.addMessage(session.id, ED, 'Try again')
+    expect(await stub.run(init)).toBe('running')
+    for (let i = 0; i < 3; i++) expect(await runDurableObjectAlarm(stub)).toBe(true)
+    expect((await texts()).slice(before)).toEqual([
+      'Try again',
+      'The agent is working on it.',
+      'Working on turn 2.',
+      'The agent finished its turn.',
+      'No files changed this turn.',
+      'make-it-so is checking that the site builds and its tests pass.',
+      'Checked: the site builds and its tests pass.',
+      `Committed to ${branch} (${C1.slice(0, 7)}); pull request #7: https://github.com/example-org/www-dev/pull/7`,
+    ])
   })
 })

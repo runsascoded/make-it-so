@@ -23,6 +23,16 @@ export const TEST_CONFIG = validateConfig({
       preview: 'pages',
       prompt: 'Edit pages.',
     },
+    // The same repository, with a build and tests for make-it-so to run before it commits.
+    checked: {
+      name: 'checked',
+      url: 'https://checked.example.org',
+      repos: { private: 'example-org/www-dev' },
+      editable: [{ prefix: 'pages/', ext: ['.tsx'] }],
+      commands: { install: 'pnpm install', dev: 'pnpm dev', build: 'pnpm build', test: 'pnpm test' },
+      preview: 'pages',
+      prompt: 'Edit pages.',
+    },
   },
 })
 

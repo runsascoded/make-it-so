@@ -4,6 +4,12 @@
  *
  *   starting → (check out, install) → ready → (the next user message) → turn → (agent exits; judge) → ready …
  *
+ * A turn that changed files then runs the site's checks (its build, then its tests) before committing: a failed
+ * one sends the agent its output to fix, up to `MAX_FIXES` times, and its fix is judged and checked again.
+ *
+ *   turn → check → (all pass; commit) → ready
+ *               → (one fails) → turn (the fix) → check …
+ *
  * A sandbox that stopped (its idle timeout, or a crash) is restarted from the proposal's branch with the kept change
  * set, as a new Claude Code process; an interrupted turn runs again.
  *
@@ -16,7 +22,23 @@ import type { Change } from '../changes'
 import type { MisConfig, SiteConfig } from '../config'
 import { commitChanges, commitIdentity, gitHub, GitHubError, openPullRequest, subjectOf } from '../github'
 import { previewUrl } from '../previews'
-import { collect, judgedDraft, placeUploads, poll, prepare, restartNote, restore, SandboxError, startTurn } from '../runner/core'
+import {
+  checkDrafts,
+  checkResult,
+  checksOf,
+  collect,
+  fixNote,
+  judgedDraft,
+  placeUploads,
+  poll,
+  prepare,
+  restartNote,
+  restore,
+  runName,
+  SandboxError,
+  startCheck,
+  startTurn,
+} from '../runner/core'
 import type { Judged } from '../runner/core'
 import type { Draft } from '../runner/events'
 import { containerSandbox } from '../runner/sandbox'
@@ -38,7 +60,7 @@ export interface RunnerState {
   init: RunnerInit
   /** Claude Code's own session id, so later turns `--resume` the conversation; a new one after a restart. */
   claudeSession: string
-  phase: 'starting' | 'ready' | 'turn' | 'failed'
+  phase: 'starting' | 'ready' | 'turn' | 'check' | 'failed'
   baseSha: string | null
   /** The session's completed turns. */
   turnsRun: number
@@ -49,12 +71,28 @@ export interface RunnerState {
   restarted: boolean
   /** Whether the kept change set is on the proposal's branch: a turn that changes nothing then commits nothing. */
   committed: boolean
+  /** Whether the kept change set passed the site's checks, so a commit GitHub refused isn't checked again. */
+  checked: boolean
+  /** Why the session needs the member, shown while it waits for their next message; cleared when it comes. */
+  blocked: string | null
   /**
    * The base the kept change set was collected against. A restart checks out the branch, moving the base past
    * whatever was committed; the kept set then counts as already in the checkout.
    */
   keptBase: string | null
-  active: { turn: number; offset: number; seq: number } | null
+  active: Active | null
+}
+
+interface Active {
+  turn: number
+  /** The agent's fixes after failed checks so far; the current run is `runName(turn, fix)`. */
+  fix: number
+  /** The check running, by its index in `checksOf(site)`, in phase `check`. */
+  check: number | null
+  /** Bytes of the current run's output read. */
+  offset: number
+  /** The turn's next journal block. */
+  seq: number
 }
 
 type State = RunnerState
@@ -66,6 +104,8 @@ const READY_TRIES = 60
 const PART_BYTES = 1 << 20
 /** A sandbox that keeps stopping isn't restarted forever. */
 const MAX_RESTARTS = 5
+/** The agent's tries at fixing a failed check, per turn, before the turn ends with its changes unproposed. */
+const MAX_FIXES = 2
 /** True once the entrypoint has added the interception CA to the system bundle (or found none to add). */
 const READY = 'test -f /run/mis-ready'
 
@@ -97,6 +137,8 @@ export function runnerClass(config: MisConfig) {
         restarts: 0,
         restarted: false,
         committed: false,
+        checked: false,
+        blocked: null,
         keptBase: null,
         active: null,
       }
@@ -145,9 +187,13 @@ export function runnerClass(config: MisConfig) {
         const turn = s.turnsRun + 1
         const claimed = await db.claimTurn(id, turn)
         if (!claimed) {
-          await db.updateSession(id, { attention: 'attention', attentionMessage: 'Waiting for your next message' })
+          await db.updateSession(id, {
+            attention: s.blocked ? 'blocked' : 'attention',
+            attentionMessage: s.blocked ?? 'Waiting for your next message',
+          })
           return
         }
+        s.blocked = null
         let content = claimed.content
         if (claimed.attachments.length) {
           const files = await Promise.all(claimed.attachments.map(async a => ({ name: a.name, type: a.type, data: await db.uploadData(a.id) })))
@@ -157,24 +203,24 @@ export function runnerClass(config: MisConfig) {
           const earlier = await Promise.all(Array.from({ length: s.turnsRun }, (_, i) => db.turnRequest(id, i + 1)))
           content = [{ type: 'text', text: restartNote(s.init.branch, earlier) }, ...content]
         }
-        await startTurn(sb, { site, turn, content, claudeSession: s.claudeSession, resume: s.agentTurns > 0 })
-        let seq = claimed.nextSeq
+        await startTurn(sb, { site, run: runName(turn), content, claudeSession: s.claudeSession, resume: s.agentTurns > 0 })
+        s.active = { turn, fix: 0, check: null, offset: 0, seq: claimed.nextSeq }
         if (s.restarted) {
           const text = `The sandbox had stopped, so make-it-so restarted it from ${s.init.branch}. The agent starts without this chat's earlier turns, but with their changes.`
-          await db.appendBlocks(id, turn, seq, [{ kind: 'status', body: { text, status: 'done' } }])
-          seq += 1
+          await this.append(s, [{ kind: 'status', body: { text, status: 'done' } }])
           s.restarted = false
         }
         s.agentTurns += 1
         s.phase = 'turn'
-        s.active = { turn, offset: 0, seq }
         await this.save(s)
         await db.updateSession(id, { attention: 'ok', attentionMessage: null })
       }
 
+      if (s.phase === 'check') return this.checking(s, sb, site)
+
       const a = s.active
       if (s.phase !== 'turn' || !a) throw new Error(`session ${id} in phase ${s.phase} with no active turn`)
-      const p = await poll(sb, a.turn, a.offset)
+      const p = await poll(sb, runName(a.turn, a.fix), a.offset)
       const drafts: Draft[] = [...p.drafts]
       let judged: Judged | null = null
       let unchanged = false
@@ -183,12 +229,12 @@ export function runnerClass(config: MisConfig) {
           drafts.push({ kind: 'status', body: { text: `The agent exited with status ${p.exit}: ${p.stderr.trim() || '(no output)'}`, status: 'error' } })
         judged = await collect(sb, site, s.baseSha!)
         const before = s.keptBase === s.baseSha ? this.kept() : []
-        unchanged = a.turn > 1 && !judged.violations.length && sameChanges(before, judged.changes ?? [])
-        drafts.push(judgedDraft(judged, unchanged))
+        unchanged = (a.turn > 1 || a.fix > 0) && !judged.violations.length && sameChanges(before, judged.changes ?? [])
+        // A fix's files are the turn's, listed already; the check that follows reports on it.
+        if (!a.fix || judged.violations.length) drafts.push(judgedDraft(judged, unchanged))
       }
-      await db.appendBlocks(id, a.turn, a.seq, drafts)
       a.offset += p.consumed
-      a.seq += drafts.length
+      await this.append(s, drafts)
 
       if (!judged) {
         await this.save(s)
@@ -197,25 +243,96 @@ export function runnerClass(config: MisConfig) {
       }
       this.keep(judged)
       s.keptBase = s.baseSha
+      if (!unchanged) {
+        s.committed = false
+        s.checked = false
+      }
       await db.addEvent(s.init.proposalId, id, null, 'patch', {
         turn: a.turn,
+        ...(a.fix ? { fix: a.fix } : {}),
         files: judged.entries.map(e => ({ path: e.path, status: e.status })),
         violations: judged.violations,
       })
+      if (judged.violations.length) return this.endTurn(s, 'make-it-so refused some of the changes')
       // An unchanged set already on the branch has nothing to commit; one whose commit failed is tried again.
-      if (judged.changes?.length && !(unchanged && s.committed)) {
-        const note = await this.commit(s, site, a.turn, judged.changes)
-        s.committed = note.committed
-        await db.appendBlocks(id, a.turn, a.seq, [note.draft])
-        a.seq += 1
+      if (!judged.changes?.length || (unchanged && s.committed)) return this.endTurn(s)
+      if (!s.checked && checksOf(site).length) {
+        await this.append(s, [checkDrafts.started(checksOf(site))])
+        return this.startChecking(s, sb, site, 0)
       }
-      s.turnsRun = a.turn
+      await this.propose(s, site)
+      return this.endTurn(s)
+    }
+
+    /** Start the turn's `i`th check, and poll for it. */
+    private async startChecking(s: State, sb: Sandbox, site: SiteConfig, i: number) {
+      const a = s.active!
+      await startCheck(sb, runName(a.turn, a.fix), i, checksOf(site)[i])
+      a.check = i
+      s.phase = 'check'
+      await this.save(s)
+      await store(this.env.DB).updateSession(s.init.session, { attention: 'ok', attentionMessage: 'Checking that the site still works with these changes' })
+      await this.ctx.storage.setAlarm(Date.now() + POLL_MS)
+    }
+
+    /**
+     * A running check: once it passes, the next one, or with all passed, the commit. Once it fails, the agent gets
+     * its output to fix, or, after `MAX_FIXES` tries, the turn ends with the changes kept but not proposed.
+     */
+    private async checking(s: State, sb: Sandbox, site: SiteConfig) {
+      const a = s.active!
+      const checks = checksOf(site)
+      const i = a.check!
+      const check = checks[i]
+      if (!check) throw new SandboxError(`the site's checks changed while one ran`)
+      const run = runName(a.turn, a.fix)
+      const r = await checkResult(sb, run, i)
+      if (!r) {
+        await this.ctx.storage.setAlarm(Date.now() + POLL_MS)
+        return
+      }
+      if (r.exit === 0) {
+        if (i + 1 < checks.length) return this.startChecking(s, sb, site, i + 1)
+        s.checked = true
+        await this.append(s, [checkDrafts.passed(checks)])
+        await this.propose(s, site)
+        return this.endTurn(s)
+      }
+      const fixing = a.fix < MAX_FIXES
+      await this.append(s, [...checkDrafts.output(run, i, check, r), checkDrafts.failed(check, fixing)])
+      if (!fixing) return this.endTurn(s, `The site's ${check.name} fail with these changes: reply to have the agent try again`)
+      a.fix += 1
+      a.check = null
+      a.offset = 0
+      await startTurn(sb, { site, run: runName(a.turn, a.fix), content: [{ type: 'text', text: fixNote(check, r) }], claudeSession: s.claudeSession, resume: s.agentTurns > 0 })
+      s.agentTurns += 1
+      s.phase = 'turn'
+      await this.save(s)
+      await store(this.env.DB).updateSession(s.init.session, { attention: 'ok', attentionMessage: null })
+      await this.ctx.storage.setAlarm(Date.now() + POLL_MS)
+    }
+
+    /** Add blocks to the active turn's journal. */
+    private async append(s: State, drafts: Draft[]) {
+      const a = s.active!
+      await store(this.env.DB).appendBlocks(s.init.session, a.turn, a.seq, drafts)
+      a.seq += drafts.length
+    }
+
+    /** Commit the kept change set, and say how that went. */
+    private async propose(s: State, site: SiteConfig) {
+      const note = await this.commit(s, site, s.active!.turn, this.kept())
+      s.committed = note.committed
+      await this.append(s, [note.draft])
+    }
+
+    /** Finish the active turn; a message sent during it starts the next. `blocked`: what the member should know. */
+    private async endTurn(s: State, blocked: string | null = null) {
+      s.turnsRun = s.active!.turn
       s.active = null
       s.phase = 'ready'
+      s.blocked = blocked
       await this.save(s)
-      if (judged.violations.length)
-        await db.updateSession(id, { attention: 'blocked', attentionMessage: 'make-it-so refused some of the changes' })
-      // A message sent during the turn starts the next one.
       await this.ctx.storage.setAlarm(Date.now())
     }
 

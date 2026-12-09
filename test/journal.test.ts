@@ -41,7 +41,7 @@ describe('journalItems', () => {
       block(2, 'tool', { text: 'Bash grep href components/news.tsx', tool: 'Bash', id: 't3' }),
       block(2, 'agent', { text: 'The news file uses plain links.' }),
     ]
-    expect(shape(journalItems(journal))).toEqual([
+    expect(shape(journalItems(journal, true))).toEqual([
       'user: Link the library',
       {
         actions: 2,
@@ -80,12 +80,61 @@ describe('journalItems', () => {
       block(1, 'status', { text: 'The agent stopped with an error (error_max_turns)', status: 'error', numTurns: 30 }),
       block(2, 'user', { text: 'Try again' }),
     ]
-    expect(shape(journalItems(journal))).toEqual([
+    expect(shape(journalItems(journal, false))).toEqual([
       'user: Fix the footer',
       { actions: 0, ended: true, durationMs: null, steps: ['status: The agent is working on it.'] },
       'agent: Looking at the footer.',
       'status: The agent stopped with an error (error_max_turns)',
       'user: Try again',
+    ])
+  })
+
+  it("keeps a turn open through make-it-so's checks and the agent's fix, then answers with the fix's last message", () => {
+    seq = 0
+    const journal = [
+      block(1, 'user', { text: 'Add the cleanup to the events page' }),
+      block(1, 'status', { text: 'The agent is working on it.', status: 'working' }),
+      block(1, 'tool', { text: 'Edit pages/2026-events.tsx', tool: 'Edit', id: 't1' }),
+      block(1, 'agent', { text: 'Added the cleanup.' }),
+      block(1, 'status', { text: 'The agent finished its turn.', status: 'done', numTurns: 3, durationMs: 20_000 }),
+      block(1, 'status', { text: 'Changed files:\n- pages/2026-events.tsx (changed)', status: 'done' }),
+      block(1, 'status', { text: 'make-it-so is checking that the site builds and its tests pass.', status: 'working' }),
+      block(1, 'tool', { text: 'make-it-so ran pnpm test', tool: 'check', id: 'check-1-1' }),
+      block(1, 'tool', { text: 'FAIL og.test.ts', result: 'check-1-1', isError: true }),
+      block(1, 'status', { text: "The site's tests fail with these changes, so the agent is fixing that first.", status: 'working' }),
+      block(1, 'tool', { text: 'Bash pnpm og:sections', tool: 'Bash', id: 't2' }),
+      block(1, 'agent', { text: 'Added the cleanup, with its preview card.' }),
+      block(1, 'status', { text: 'The agent finished its turn.', status: 'done', numTurns: 2, durationMs: 10_000 }),
+    ]
+    const steps = [
+      'status: The agent is working on it.',
+      'tool: Edit pages/2026-events.tsx',
+      'agent: Added the cleanup.',
+      'status: The agent finished its turn.',
+      'status: make-it-so is checking that the site builds and its tests pass.',
+      'tool: make-it-so ran pnpm test',
+      'tool: FAIL og.test.ts',
+      "status: The site's tests fail with these changes, so the agent is fixing that first.",
+      'tool: Bash pnpm og:sections',
+    ]
+    // Checking the fix: still working, so no answer yet, though the agent's runs have each finished.
+    expect(shape(journalItems(journal, true))).toEqual([
+      'user: Add the cleanup to the events page',
+      {
+        actions: 3,
+        ended: false,
+        durationMs: 30_000,
+        steps: [...steps, 'agent: Added the cleanup, with its preview card.', 'status: The agent finished its turn.'],
+      },
+      'status: Changed files:\n- pages/2026-events.tsx (changed)',
+    ])
+    const done = [...journal, block(1, 'status', { text: 'Checked: the site builds and its tests pass.', status: 'done' })]
+    expect(shape(journalItems(done, false))).toEqual([
+      'user: Add the cleanup to the events page',
+      { actions: 3, ended: true, durationMs: 30_000, steps: [...steps, 'status: The agent finished its turn.'] },
+      'status: Changed files:\n- pages/2026-events.tsx (changed)',
+      'agent: Added the cleanup, with its preview card.',
+      'status: Checked: the site builds and its tests pass.',
     ])
   })
 })

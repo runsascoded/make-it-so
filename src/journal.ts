@@ -1,7 +1,8 @@
 /**
  * The session page's chat, turn by turn: the member's messages, the agent's answer and make-it-so's results stay in
  * view, and the agent's working steps (its tool calls and outputs, and its notes between them) fold into one group
- * where they begin. A turn still running has no answer yet, so all its agent text counts as steps.
+ * where they begin. A turn still running has no answer yet, so all its agent text counts as steps: after the agent's
+ * first answer, make-it-so's checks may send it back to fix something.
  */
 import type { Block } from './types'
 
@@ -10,7 +11,7 @@ export interface Steps {
   steps: Block[]
   /** Tool calls among the steps. */
   actions: number
-  /** Whether the agent's turn has ended (done, or stopped with an error). */
+  /** Whether the turn is over: the session isn't still working on it. */
   ended: boolean
   durationMs: number | null
 }
@@ -22,19 +23,20 @@ const statusOf = (b: Block) => (b.kind === 'status' ? bodyOf(b).status : undefin
 /** The status that ends an agent's turn (`src/runner/events.ts`) carries the run's turn count and duration. */
 const isTurnEnd = (b: Block) => b.kind === 'status' && ('numTurns' in bodyOf(b) || 'durationMs' in bodyOf(b))
 
-export function journalItems(journal: Block[]): Item[] {
+/** `working`: the session is working on its latest turn (`running`, with attention `ok`). */
+export function journalItems(journal: Block[], working: boolean): Item[] {
   const items: Item[] = []
+  const latest = journal.at(-1)?.turn
   for (let i = 0; i < journal.length; ) {
     let j = i
     while (j < journal.length && journal[j].turn === journal[i].turn) j++
-    items.push(...turnItems(journal.slice(i, j)))
+    items.push(...turnItems(journal.slice(i, j), !(working && journal[i].turn === latest)))
     i = j
   }
   return items
 }
 
-function turnItems(blocks: Block[]): Item[] {
-  const ended = blocks.some(b => statusOf(b) === 'done' || statusOf(b) === 'error')
+function turnItems(blocks: Block[], ended: boolean): Item[] {
   const answer = ended ? blocks.findLast(b => b.kind === 'agent') : undefined
   const isStep = (b: Block) =>
     b.kind === 'tool' ||
@@ -43,8 +45,9 @@ function turnItems(blocks: Block[]): Item[] {
     (isTurnEnd(b) && statusOf(b) === 'done')
   const steps = blocks.filter(isStep)
   if (!steps.length) return blocks.map(block => ({ block }))
-  const end = blocks.find(isTurnEnd)
-  const durationMs = end && typeof bodyOf(end).durationMs === 'number' ? (bodyOf(end).durationMs as number) : null
+  // The agent's runs: its first, and a fix after each failed check.
+  const durations = blocks.map(b => (isTurnEnd(b) ? bodyOf(b).durationMs : null)).filter(d => typeof d === 'number')
+  const durationMs = durations.length ? durations.reduce((t, d) => t + d, 0) : null
   const group: Steps = {
     turn: blocks[0].turn,
     steps,

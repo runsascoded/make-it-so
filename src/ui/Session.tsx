@@ -59,14 +59,14 @@ const text = (b: Block) => {
   return typeof t === 'string' ? t : JSON.stringify(b.body)
 }
 
-/** A tool's output, folded: it's long, and mostly for checking the agent's work. */
+/** A tool's or a check's output, folded: it's long, and mostly for checking the agent's work. */
 function JournalBlock({ site, b }: { site: string; b: Block }) {
   const body = bodyOf(b)
   if (b.kind === 'tool' && typeof body.result === 'string')
     return (
       <li className={`block tool result${body.isError === true ? ' failed' : ''}`}>
         <details>
-          <summary className="muted">{body.isError === true ? 'Tool error' : 'Tool output'}</summary>
+          <summary className="muted">{body.result.startsWith('check-') ? 'Check output' : body.isError === true ? 'Tool error' : 'Tool output'}</summary>
           <pre>{text(b)}</pre>
         </details>
       </li>
@@ -206,7 +206,7 @@ export function SessionPage({ site, id, me }: { site: string; id: string; me: st
         <p className="muted">No messages yet.</p>
       ) : (
         <ol className="journal">
-          {journalItems(journal).map(it =>
+          {journalItems(journal, session.lifecycle === 'running' && session.attention === 'ok').map(it =>
             'block' in it ? (
               <JournalBlock key={`${it.block.turn}.${it.block.seq}`} site={site} b={it.block} />
             ) : (
