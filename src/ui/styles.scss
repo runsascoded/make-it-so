@@ -387,6 +387,22 @@ table.list {
       background: none;
     }
 
+    // A turn's working steps: a quiet disclosure, its blocks nested inside.
+    &.steps {
+      padding: 0.2rem 0;
+      background: none;
+      border: none;
+
+      summary {
+        cursor: pointer;
+        font-size: 0.85rem;
+      }
+
+      .journal {
+        margin: 0.5rem 0 0 0.8rem;
+      }
+    }
+
     pre {
       margin: 0.4rem 0 0;
       max-height: 20rem;

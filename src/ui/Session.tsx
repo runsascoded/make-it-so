@@ -1,5 +1,7 @@
 import { Fragment, useState } from 'react'
 import type { FormEvent } from 'react'
+import { journalItems } from '../journal'
+import type { Steps } from '../journal'
 import { linkParts } from '../links'
 import type { Block, ProposalEvent, Session } from '../types'
 import type { Attachment } from '../uploads'
@@ -77,6 +79,24 @@ function JournalBlock({ site, b }: { site: string; b: Block }) {
       </div>
       {(b.kind !== 'user' || text(b)) && <div className="text">{b.kind === 'user' ? text(b) : <Linked text={text(b)} />}</div>}
       {b.kind === 'user' && body.attachments?.length ? <AttachmentList site={site} attachments={body.attachments} /> : null}
+    </li>
+  )
+}
+
+/** A turn's working steps, folded once the agent has answered; open while it works. */
+function StepsBlock({ site, g }: { site: string; g: Steps }) {
+  const n = `${g.actions} step${g.actions === 1 ? '' : 's'}`
+  const secs = g.durationMs === null ? '' : `, ${Math.max(1, Math.round(g.durationMs / 1000))} s`
+  return (
+    <li className="block steps">
+      <details open={!g.ended}>
+        <summary className="muted">{g.ended ? `The agent's work: ${n}${secs}` : `Working: ${n} so far`}</summary>
+        <ol className="journal">
+          {g.steps.map(b => (
+            <JournalBlock key={`${b.turn}.${b.seq}`} site={site} b={b} />
+          ))}
+        </ol>
+      </details>
     </li>
   )
 }
@@ -186,7 +206,13 @@ export function SessionPage({ site, id, me }: { site: string; id: string; me: st
         <p className="muted">No messages yet.</p>
       ) : (
         <ol className="journal">
-          {journal.map(b => <JournalBlock key={`${b.turn}.${b.seq}`} site={site} b={b} />)}
+          {journalItems(journal).map(it =>
+            'block' in it ? (
+              <JournalBlock key={`${it.block.turn}.${it.block.seq}`} site={site} b={it.block} />
+            ) : (
+              <StepsBlock key={`${it.steps.turn}.steps`} site={site} g={it.steps} />
+            ),
+          )}
         </ol>
       )}
       {/* Progress and prompts; a failure is already in the chat. */}
