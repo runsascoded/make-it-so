@@ -1,5 +1,7 @@
 import { Fragment, useState } from 'react'
 import type { FormEvent } from 'react'
+import ReactMarkdown from 'react-markdown'
+import remarkGfm from 'remark-gfm'
 import { journalItems } from '../journal'
 import type { Steps } from '../journal'
 import { linkParts } from '../links'
@@ -19,6 +21,24 @@ const EVENT_LABEL: Record<string, string> = {
   patch: 'Changes collected',
   commit: 'Committed',
   pr: 'Pull request opened',
+}
+
+/** The agent's messages: Markdown (GitHub's flavor, no raw HTML), its links opening in a new tab. */
+function AgentText({ text }: { text: string }) {
+  return (
+    <ReactMarkdown
+      remarkPlugins={[remarkGfm]}
+      components={{
+        a: ({ href, children }) => (
+          <a href={href} target="_blank" rel="noreferrer">
+            {children}
+          </a>
+        ),
+      }}
+    >
+      {text}
+    </ReactMarkdown>
+  )
 }
 
 /** Text with its https URLs as links. */
@@ -78,7 +98,13 @@ function JournalBlock({ site, b }: { site: string; b: Block }) {
       <div className="meta muted">
         {b.kind === 'user' ? b.author : b.kind === 'agent' ? 'Agent' : 'make-it-so'} · <When t={b.createdAt} />
       </div>
-      {(b.kind !== 'user' || text(b)) && <div className="text">{b.kind === 'user' ? text(b) : <Linked text={text(b)} />}</div>}
+      {b.kind === 'agent' ? (
+        <div className="text md">
+          <AgentText text={text(b)} />
+        </div>
+      ) : (
+        (b.kind !== 'user' || text(b)) && <div className="text">{b.kind === 'user' ? text(b) : <Linked text={text(b)} />}</div>
+      )}
       {b.kind === 'user' && body.attachments?.length ? <AttachmentList site={site} attachments={body.attachments} /> : null}
     </li>
   )
