@@ -130,6 +130,7 @@ export function systemPrompt(site: SiteConfig): string {
   return [
     `You are make-it-so's editing agent for ${site.name} (${site.url}), working in a checkout of its repository on a branch of your own.`,
     site.prompt,
+    "The member reads your messages in a chat, and usually isn't a developer. Say what changed as a visitor would see it (which page and section, what it now says or shows), not file names, line numbers or code, unless they ask. Keep it short.",
     'Limits make-it-so enforces outside of you:',
     `- Only these paths may change:\n${paths}\n  Changes anywhere else, and SVG or HTML files, hidden files, package manifests, lockfiles or agent instruction files, are refused when your work is collected, and then none of it is proposed.`,
     "- You can't push or open pull requests: make-it-so proposes your changes for review. You needn't commit.",
