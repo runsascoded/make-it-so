@@ -14,7 +14,7 @@ export interface Call {
 }
 
 /**
- * A container that keeps files in memory for `cat`, `tail` and the runner's file writes, answers other commands
+ * A container that keeps files in memory for `cat`, `tail`, `rm -f` and the runner's file writes, answers other commands
  * from `script` by their joined argv, and refuses anything unscripted. `onSpawn` plays a detached process, such as
  * an agent turn writing its output.
  */
@@ -35,6 +35,10 @@ export class FakeSandbox implements Sandbox {
       return ok()
     }
     if (cmd === 'cat' && argv.length === 2) return this.files.has(a1) ? ok(this.files.get(a1)!) : fail(1, `cat: ${a1}: No such file`)
+    if (cmd === 'rm' && a1 === '-f' && argv.length === 3) {
+      this.files.delete(a2)
+      return ok()
+    }
     if (cmd === 'sh' && a1 === '-c' && a2 === 'tail -c "+$1" "$2" | head -c "$3"') {
       // No pipefail: a missing file reads as empty.
       const [from, path, max] = argv.slice(4)

@@ -38,6 +38,7 @@ import {
   SandboxError,
   startCheck,
   startTurn,
+  takeSummary,
 } from '../runner/core'
 import type { Judged } from '../runner/core'
 import type { SendMail } from '../email/outbound'
@@ -114,6 +115,12 @@ const READY = 'test -f /run/mis-ready'
 type OutboundStub = (o: { props: OutboundProps }) => Fetcher
 
 const sleep = (ms: number) => new Promise(r => setTimeout(r, ms))
+
+/** A turn's commit: the agent's summary (or the request's first line), then the member's request, quoted. */
+export function commitMessage(subject: string, request: string, session: string, turn: number): string {
+  const quoted = request.trim().slice(0, 1_000).split('\n').map(l => (l ? `> ${l}` : '>')).join('\n')
+  return `${subject}\n\nRequested in make-it-so session ${session}, turn ${turn}:\n\n${quoted}\n\nCo-Authored-By: Claude <noreply@anthropic.com>\n`
+}
 
 export function runnerClass(config: MisConfig) {
   return class Runner extends DurableObject<Env> {
@@ -262,7 +269,7 @@ export function runnerClass(config: MisConfig) {
         await this.append(s, [checkDrafts.started(checksOf(site))])
         return this.startChecking(s, sb, site, 0)
       }
-      await this.propose(s, site)
+      await this.propose(s, site, sb)
       return this.endTurn(s)
     }
 
@@ -297,7 +304,7 @@ export function runnerClass(config: MisConfig) {
         if (i + 1 < checks.length) return this.startChecking(s, sb, site, i + 1)
         s.checked = true
         await this.append(s, [checkDrafts.passed(checks)])
-        await this.propose(s, site)
+        await this.propose(s, site, sb)
         return this.endTurn(s)
       }
       const fixing = a.fix < MAX_FIXES
@@ -321,9 +328,10 @@ export function runnerClass(config: MisConfig) {
       a.seq += drafts.length
     }
 
-    /** Commit the kept change set, and say how that went. */
-    private async propose(s: State, site: SiteConfig) {
-      const note = await this.commit(s, site, s.active!.turn, this.kept())
+    /** Commit the kept change set, under the agent's summary of it if it left one, and say how that went. */
+    private async propose(s: State, site: SiteConfig, sb: Sandbox) {
+      const summary = await takeSummary(sb)
+      const note = await this.commit(s, site, s.active!.turn, this.kept(), summary)
       s.committed = note.committed
       await this.append(s, [note.draft])
     }
@@ -415,7 +423,7 @@ export function runnerClass(config: MisConfig) {
      * failed. GitHub's failures are reported in the chat rather than failing the session: the change set is kept,
      * and the next turn tries again.
      */
-    private async commit(s: State, site: SiteConfig, turn: number, changes: Change[]): Promise<{ draft: Draft; committed: boolean }> {
+    private async commit(s: State, site: SiteConfig, turn: number, changes: Change[], summary: string | null): Promise<{ draft: Draft; committed: boolean }> {
       const token = this.env.GITHUB_TOKEN
       if (!token)
         return {
@@ -440,7 +448,7 @@ export function runnerClass(config: MisConfig) {
           head: proposal.headSha,
           changes,
           author: await commitIdentity(s.init.member, this.env.SESSION_SECRET),
-          message: `${subjectOf(request)}\n\nmake-it-so session ${id}, turn ${turn}.\n\nCo-Authored-By: Claude <noreply@anthropic.com>\n`,
+          message: commitMessage(summary ?? subjectOf(request), request, id, turn),
         })
         const head = committed?.sha ?? proposal.headSha
         if (!committed && (proposal.prNumber !== null || !head))

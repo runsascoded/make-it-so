@@ -170,13 +170,13 @@ describe('a session', () => {
     const commitBody = gh.find(c => c.path === `${REPO}/git/commits` && c.method === 'POST')!.body as { author: { email: string } }
     const author = { name: 'ed', email: commitBody.author.email }
     expect(author.email).toMatch(/^[0-9a-f]{16}@members\.make-it-so\.invalid$/)
-    const message = (turn: number, subject: string) =>
-      `${subject}\n\nmake-it-so session ${session.id}, turn ${turn}.\n\nCo-Authored-By: Claude <noreply@anthropic.com>\n`
+    const message = (turn: number, subject: string, request: string) =>
+      `${subject}\n\nRequested in make-it-so session ${session.id}, turn ${turn}:\n\n> ${request}\n\nCo-Authored-By: Claude <noreply@anthropic.com>\n`
     expect(gh).toEqual([
       { method: 'GET', path: `${REPO}/git/commits/${BASE}`, body: null },
       { method: 'POST', path: `${REPO}/git/blobs`, body: { content: btoa('export const photo = "/images/trail.png"\n'), encoding: 'base64' } },
       { method: 'POST', path: `${REPO}/git/trees`, body: { base_tree: 'tree-bbbb', tree: [{ path: 'pages/vision.tsx', mode: '100644', type: 'blob', sha: 'blob-2' }] } },
-      { method: 'POST', path: `${REPO}/git/commits`, body: { message: message(1, 'Add the trail photo to the vision page'), tree: 'tree-new-3', parents: [BASE], author } },
+      { method: 'POST', path: `${REPO}/git/commits`, body: { message: message(1, 'Add the trail photo to the vision page', 'Add the trail photo to the vision page'), tree: 'tree-new-3', parents: [BASE], author } },
       { method: 'POST', path: `${REPO}/git/refs`, body: { ref: `refs/heads/${branch}`, sha: C1 } },
       {
         method: 'POST',
@@ -198,9 +198,11 @@ describe('a session', () => {
     const waiting = (await db.getSession(session.id, 'www', { email: ED, publisher: false }))!
     expect([waiting.lifecycle, waiting.attention, waiting.attentionMessage]).toEqual(['running', 'attention', 'Waiting for your next message'])
 
-    // A second message: the same Claude Code session resumes, and its commit moves the branch on, with no new PR.
+    // A second message: the same Claude Code session resumes, and its commit moves the branch on, with no new PR, under
+    // the agent's summary of the change, which make-it-so then removes.
     gh.length = 0
     sb.script[list] = changed(V2)
+    sb.files.set(`${MIS_DIR}/summary`, enc('Use the smaller trail photo on the vision page\n'))
     await db.addMessage(session.id, ED, 'Use the smaller version')
     expect(await stub.run(init)).toBe('running')
     expect(await runDurableObjectAlarm(stub)).toBe(true)
@@ -223,6 +225,10 @@ describe('a session', () => {
       ['POST', '/git/trees', null],
       ['POST', '/git/commits', [C1]],
       ['PATCH', `/git/refs/heads/${branch}`, null],
+    ])
+    expect([(gh.find(c => c.path === `${REPO}/git/commits` && c.method === 'POST')!.body as { message: string }).message, sb.files.has(`${MIS_DIR}/summary`)]).toEqual([
+      message(2, 'Use the smaller trail photo on the vision page', 'Use the smaller version'),
+      false,
     ])
     expect((await db.events(proposal.id)).map(e => [e.kind, e.detail && JSON.parse(e.detail)])).toEqual([
       ['created', null],
