@@ -45,6 +45,21 @@ export interface Block {
 }
 
 /** A session's model use so far, as make-it-so's outbound proxy metered it. */
+/** A session started by email (`specs/email-sessions.md`): its thread, and an admin's decision if it was held. */
+export interface EmailThread {
+  sessionId: string
+  member: string
+  subject: string
+  /** `held` until an admin decides on it; `open` once its agent may run; `rejected`. */
+  status: 'held' | 'open' | 'rejected'
+  /** Whether DMARC passed for the first message's `From:`. */
+  verified: boolean
+  /** An admin's decision on a held thread: run this thread, admit its sender, or reject it. */
+  decision: HoldDecision | null
+}
+
+export type HoldDecision = 'thread' | 'sender' | 'reject'
+
 export interface SessionUsage {
   calls: number
   /** make-it-so's estimate, in millionths of a dollar; unpriced models count as nothing. */

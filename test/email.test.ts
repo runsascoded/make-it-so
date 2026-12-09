@@ -6,7 +6,7 @@ import { beforeAll, describe, expect, it } from 'vitest'
 import { addressed, dmarcPass, parseEmail, screen, stripQuoted } from '../src/email/inbound'
 import type { Inbound } from '../src/email/inbound'
 import type { Outgoing } from '../src/email/outbound'
-import { handleEmail, replyToTurn } from '../src/worker/email'
+import { decideHold, HELD_PER_DAY, handleEmail, replyToTurn } from '../src/worker/email'
 import type { Env } from '../src/worker/env'
 import type { RunnerInit } from '../src/worker/runner'
 import { store } from '../src/worker/store'
@@ -16,7 +16,12 @@ import { TEST_CONFIG } from './worker'
 const ED = 'ed@example.org'
 const FLO = 'flo@example.org'
 const SITE = 'www@mis.example.org'
-const PASS = 'mx.cloudflare.net; spf=pass smtp.mailfrom=example.org; dkim=pass header.d=example.org; dmarc=pass header.from=example.org'
+/** Cloudflare's verdict on a message whose DKIM and DMARC pass for its sender's domain. */
+const pass = (from: string) => {
+  const d = from.split('@')[1]
+  return `mx.cloudflare.net; spf=pass smtp.mailfrom=${d}; dkim=pass header.d=${d}; dmarc=pass header.from=${d}`
+}
+const PASS = pass(ED)
 const env = testEnv as unknown as Env
 const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 7])
 
@@ -35,7 +40,7 @@ interface Raw {
 /** A message as Cloudflare's MX hands it over: its `Authentication-Results` first. */
 function raw(o: Raw): Uint8Array {
   const head = [
-    ...(o.auth === null ? [] : [`Authentication-Results: ${o.auth ?? PASS}`]),
+    ...(o.auth === null ? [] : [`Authentication-Results: ${o.auth ?? pass(o.from ?? ED)}`]),
     `From: Ed Example <${o.from ?? ED}>`,
     `To: ${SITE}`,
     `Subject: ${o.subject ?? 'Add the cleanup to the events page'}`,
@@ -139,7 +144,7 @@ describe('screen', () => {
     attachments: [],
     ...o,
   })
-  it('drops automated mail, its own, unverified senders and empty messages', () => {
+  it('drops automated mail, its own and empty messages, leaving unverified senders to the handler', () => {
     expect(
       [
         e({}),
@@ -157,7 +162,7 @@ describe('screen', () => {
       { ok: false, reason: 'automated' },
       { ok: false, reason: 'automated' },
       { ok: false, reason: 'own' },
-      { ok: false, reason: 'unverified' },
+      { ok: true, text: 'Add the cleanup.' },
       { ok: false, reason: 'empty' },
       { ok: true, text: '' },
     ])
@@ -174,14 +179,22 @@ describe('screen', () => {
   })
 })
 
-/** The handler, with runs and mail recorded. */
+/** The handler, with runs, mail and admins' pings recorded. */
 function handler() {
   const runs: RunnerInit[] = []
   const sent: Outgoing[] = []
-  const deps = { run: async (i: RunnerInit) => void runs.push(i), send: async (m: Outgoing) => void sent.push(m) }
+  const pings: string[] = []
+  const deps = {
+    run: async (i: RunnerInit) => void runs.push(i),
+    send: async (m: Outgoing) => void sent.push(m),
+    notify: async (text: string) => void pings.push(text),
+  }
   const receive = (r: Raw, to = SITE) => handleEmail({ to, raw: raw(r) }, env, TEST_CONFIG, deps)
-  return { runs, sent, receive }
+  return { runs, sent, pings, receive, run: deps.run }
 }
+
+/** The session a message started, by its Message-ID. */
+const sessionOf = async (messageId: string) => (await store(env.DB).sessionForMessages([messageId]))!
 
 const userTexts = async (session: string) =>
   (await store(env.DB).journal(session)).filter(b => b.kind === 'user').map(b => (b.body as { text: string }).text)
@@ -197,7 +210,7 @@ describe('handleEmail', () => {
     expect(runs[0]).toEqual({ session: id, site: 'www', member: ED, proposalId: proposal.id, branch: proposal.branch })
     expect([(await db.sessionById(id))!.title, await db.emailThread(id), await userTexts(id)]).toEqual([
       'Add the cleanup to the events page',
-      { sessionId: id, member: ED, subject: 'Add the cleanup to the events page' },
+      { sessionId: id, member: ED, subject: 'Add the cleanup to the events page', status: 'open', verified: true, decision: null },
       ['Add the cleanup to the events page\n\nSaturday the 14th at 10, at the Sixth Street end.'],
     ])
 
@@ -218,17 +231,60 @@ describe('handleEmail', () => {
     ])
   })
 
-  it("drops forged, automated and non-members' mail, and other members' replies, without replying", async () => {
-    const { runs, sent, receive } = handler()
+  it("drops automated mail, other members' replies and mail to no site's address, without replying", async () => {
+    const { runs, sent, pings, receive } = handler()
     await receive({ messageId: 'b1@example.org' })
     const id = runs[0].session
-    await receive({ messageId: 'b2@example.org', auth: null })
-    await receive({ messageId: 'b3@example.org', auth: 'mx.cloudflare.net; dmarc=fail header.from=example.org' })
     await receive({ messageId: 'b4@example.org', headers: ['List-Id: <board.example.org>'] })
-    await receive({ messageId: 'b5@example.org', from: 'stranger@example.org' })
     await receive({ messageId: 'b6@example.org', from: FLO, body: 'Me too.' }, `www+${id}@mis.example.org`)
     await receive({ messageId: 'b7@example.org' }, 'events@mis.example.org')
-    expect([runs.length, sent, await userTexts(id)]).toEqual([1, [], ['Add the cleanup to the events page\n\nSaturday the 14th at 10, at the Sixth Street end.']])
+    // A member's reply that Cloudflare couldn't verify doesn't continue the session.
+    await receive({ messageId: 'b8@example.org', body: 'Make it 11.', auth: null }, `www+${id}@mis.example.org`)
+    expect([runs.length, sent, pings, await userTexts(id)]).toEqual([
+      1,
+      [],
+      [],
+      ['Add the cleanup to the events page\n\nSaturday the 14th at 10, at the Sixth Street end.'],
+    ])
+  })
+
+  it("holds a non-member's new thread, and an unverified one, for an admin: no agent, no reply, a ping", async () => {
+    const { runs, sent, pings, receive } = handler()
+    const db = store(env.DB)
+    await receive({ messageId: 'h1@example.org', from: 'sean@example.com', subject: 'Re: Website collaboration', body: 'Here are the markups.' })
+    await receive({ messageId: 'h2@example.org', subject: 'Add the cleanup', auth: 'mx.cloudflare.net; dmarc=fail header.from=example.org' })
+    const [held, forged] = [await sessionOf('h1@example.org'), await sessionOf('h2@example.org')]
+    // The held sender's reply joins their held request.
+    await receive({ messageId: 'h3@example.org', from: 'sean@example.com', subject: 'Re: Website collaboration', body: 'And the logo.', inReplyTo: 'h1@example.org' })
+    const session = (await db.sessionById(held))!
+    expect([
+      runs,
+      sent,
+      await db.emailThread(held),
+      await db.emailThread(forged),
+      [session.createdBy, session.lifecycle, session.attention, session.attentionMessage],
+      (await db.sessionById(forged))!.attentionMessage,
+      await userTexts(held),
+      (await db.events(session.proposalId)).map(e => [e.kind, e.actor, e.detail && JSON.parse(e.detail)]),
+      pings,
+    ]).toEqual([
+      [],
+      [],
+      { sessionId: held, member: 'sean@example.com', subject: 'Website collaboration', status: 'held', verified: true, decision: null },
+      { sessionId: forged, member: ED, subject: 'Add the cleanup', status: 'held', verified: false, decision: null },
+      ['sean@example.com', 'created', 'blocked', "Held for an admin: sean@example.com isn't a member of this site"],
+      `Held for an admin: Cloudflare couldn't verify that this email came from ${ED}`,
+      ['Website collaboration\n\nHere are the markups.', 'And the logo.'],
+      [
+        ['created', 'sean@example.com', null],
+        ['session', 'sean@example.com', null],
+        ['held', null, { verified: true }],
+      ],
+      [
+        `Email held for www: from \`sean@example.com\`, who isn't a member, subject \`Website collaboration\`. Run it, admit the sender, or reject it: https://mis.example.org/s/www/sessions/${held}`,
+        `Email held for www: claiming to be from \`${ED}\`, unverified, subject \`Add the cleanup\`. Run it, admit the sender, or reject it: https://mis.example.org/s/www/sessions/${forged}`,
+      ],
+    ])
   })
 
   it("takes attached images and PDFs as the member's uploads, and tells the agent which files it couldn't take", async () => {
@@ -248,6 +304,86 @@ describe('handleEmail', () => {
     expect([body.text, body.attachments.map(({ name, type, size }) => ({ name, type, size }))]).toEqual([
       "Photo for the vision page\n\nUse this one.\n\n[make-it-so couldn't take some of the attached files, so tell the member:\n- notes.docx: only JPEG, PNG, WebP or GIF images and PDFs are taken\n- fake.jpg: only JPEG, PNG, WebP or GIF images and PDFs are taken]",
       [{ name: 'trail.png', type: 'image/png', size: PNG.length }],
+    ])
+  })
+})
+
+describe('decideHold', () => {
+  const decide = (run: (i: RunnerInit) => Promise<void>, sessionId: string, decision: 'thread' | 'sender' | 'reject') =>
+    decideHold(env, run, { site: 'www', sessionId, decision, admin: 'admin@example.org' })
+
+  it("runs a held thread for its sender, whose verified replies on it continue it, and only once", async () => {
+    const { runs, receive, run } = handler()
+    const db = store(env.DB)
+    await receive({ messageId: 't1@example.org', from: 'volunteer@example.com', subject: 'Cleanup photos', body: 'Two photos from Saturday.' })
+    const id = await sessionOf('t1@example.org')
+    expect([await decide(run, id, 'thread'), await decide(run, id, 'reject')]).toEqual([
+      { ok: true },
+      { ok: false, status: 409, error: 'this email is not held: an admin has decided on it' },
+    ])
+    await receive({ messageId: 't2@example.org', from: 'volunteer@example.com', body: 'Use the second.' }, `www+${id}@mis.example.org`)
+    await receive({ messageId: 't3@example.org', from: 'volunteer@example.com', body: 'Unverified.', auth: null }, `www+${id}@mis.example.org`)
+    // Admitted for this thread only: a new thread from them is held again.
+    await receive({ messageId: 't4@example.org', from: 'volunteer@example.com', subject: 'Another request' })
+    const session = (await db.sessionById(id))!
+    expect([
+      runs.map(r => [r.session, r.member]),
+      [session.attention, session.attentionMessage],
+      (await db.emailThread(id))!.decision,
+      await userTexts(id),
+      (await db.events(session.proposalId)).slice(3).map(e => [e.kind, e.actor, e.detail && JSON.parse(e.detail)]),
+      (await db.emailThread(await sessionOf('t4@example.org')))!.status,
+      await d1Allowlist(testEnv.AUTH_DB).lookup('volunteer@example.com'),
+    ]).toEqual([
+      [
+        [id, 'volunteer@example.com'],
+        [id, 'volunteer@example.com'],
+      ],
+      ['ok', null],
+      'thread',
+      ['Cleanup photos\n\nTwo photos from Saturday.', 'Use the second.'],
+      [['accepted', 'admin@example.org', { decision: 'thread' }]],
+      'held',
+      null,
+    ])
+  })
+
+  it('admits a verified sender as an editor of the site, keeping their other roles, and runs their thread', async () => {
+    const { runs, receive, run } = handler()
+    const allow = d1Allowlist(testEnv.AUTH_DB)
+    await allow.put({ email: 'designer@example.com', scopes: ['events:propose'], source: 'manual', note: 'Designer', addedBy: null, updatedAt: 0 })
+    await receive({ messageId: 's1@example.org', from: 'designer@example.com', subject: 'Markups' })
+    await receive({ messageId: 's2@example.org', from: 'nobody@example.com', subject: 'Unverified', auth: null })
+    const [id, unverified] = [await sessionOf('s1@example.org'), await sessionOf('s2@example.org')]
+    expect([
+      await decide(run, unverified, 'sender'),
+      await decide(run, id, 'sender'),
+      (await allow.list()).find(r => r.email === 'designer@example.com')!.scopes,
+      runs.map(r => r.session),
+    ]).toEqual([
+      { ok: false, status: 400, error: "the sender's address wasn't verified, so it can't be admitted; run this thread instead" },
+      { ok: true },
+      ['events:propose', 'www:propose'],
+      [id],
+    ])
+    // Now a member: their next thread starts at once.
+    await receive({ messageId: 's3@example.org', from: 'designer@example.com', subject: 'More markups' })
+    expect(runs.map(r => r.session)).toEqual([id, await sessionOf('s3@example.org')])
+  })
+
+  it('rejects a held thread: archived, never run, and its replies dropped', async () => {
+    const { runs, receive, run } = handler()
+    const db = store(env.DB)
+    await receive({ messageId: 'r1@example.org', from: 'seller@example.com', subject: 'SEO services', body: 'We can help.' })
+    const id = await sessionOf('r1@example.org')
+    expect(await decide(run, id, 'reject')).toEqual({ ok: true })
+    await receive({ messageId: 'r2@example.org', from: 'seller@example.com', body: 'Following up.' }, `www+${id}@mis.example.org`)
+    const session = (await db.sessionById(id))!
+    expect([runs, [session.lifecycle, session.attentionMessage], await userTexts(id), (await db.emailThread(id))!.status]).toEqual([
+      [],
+      ['archived', 'Rejected by admin@example.org'],
+      ['SEO services\n\nWe can help.'],
+      'rejected',
     ])
   })
 })
@@ -290,8 +426,14 @@ describe('replyToTurn', () => {
       inReplyTo: 'd1@example.org',
       references: ['d1@example.org'],
     })
-    // The member's reply to it threads by In-Reply-To too.
-    expect(await db.sessionForMessages([m.messageId])).toBe(id)
+    // The member's reply to it threads by In-Reply-To too, and the session's page says it was sent.
+    expect([await db.sessionForMessages([m.messageId]), (await db.journal(id)).map(b => [b.turn, b.seq, b.kind, b.body]).slice(-2)]).toEqual([
+      id,
+      [
+        [1, 6, 'status', { text: 'GitHub refused a step (busy). The changes are kept, and the next turn tries again.', status: 'error' }],
+        [1, 7, 'status', { text: `Emailed this turn's reply to ${ED}.`, status: 'done' }],
+      ],
+    ])
   })
 
   it("leads with make-it-so's problem when the agent didn't answer", async () => {
@@ -308,5 +450,15 @@ describe('replyToTurn', () => {
         'Reply to this email to ask for more, or to answer the agent. (make-it-so, for www)',
       ],
     ])
+  })
+})
+
+// Last: it fills the day's held threads, which other tests' holds count against.
+describe('held threads a day', () => {
+  it("takes at most a day's held threads a site, then drops the rest", async () => {
+    const { pings, receive } = handler()
+    const already = await store(env.DB).countHeldSince('www', Math.floor(Date.now() / 1000) - 86_400)
+    for (let i = already; i <= HELD_PER_DAY; i++) await receive({ messageId: `cap${i}@example.org`, from: `stranger${i}@example.com` })
+    expect([pings.length, await store(env.DB).sessionForMessages([`cap${HELD_PER_DAY}@example.org`])]).toEqual([HELD_PER_DAY - already, null])
   })
 })

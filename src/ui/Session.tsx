@@ -5,9 +5,9 @@ import remarkGfm from 'remark-gfm'
 import { journalItems } from '../journal'
 import type { Steps } from '../journal'
 import { linkParts } from '../links'
-import type { Block, ProposalEvent, Session } from '../types'
+import type { Block, EmailThread, ProposalEvent, Session } from '../types'
 import type { Attachment } from '../uploads'
-import { ApiError, useRunSession, useSendMessage, useSession } from './api'
+import { ApiError, useDecideHold, useRunSession, useSendMessage, useSession } from './api'
 import { AttachButton, AttachmentList, PendingAttachments, useAttachments } from './Attach'
 import { NotFound } from './App'
 import { Link, sitePath } from './router'
@@ -21,6 +21,9 @@ const EVENT_LABEL: Record<string, string> = {
   patch: 'Changes collected',
   commit: 'Committed',
   pr: 'Pull request opened',
+  held: 'Email held for an admin',
+  accepted: 'Emailed request accepted',
+  rejected: 'Emailed request rejected',
 }
 
 /** The agent's messages: Markdown (GitHub's flavor, no raw HTML), its links opening in a new tab. */
@@ -190,11 +193,41 @@ function Controls({ site, session, journal }: { site: string; session: Session; 
   )
 }
 
-export function SessionPage({ site, id, me }: { site: string; id: string; me: string }) {
+/** Held email, for an admin to decide on: nothing has run, and its sender hasn't been answered. */
+function HeldControls({ site, session, email }: { site: string; session: Session; email: EmailThread }) {
+  const decide = useDecideHold(site, session.id)
+  return (
+    <div className="panel held">
+      <p className="muted">Nothing has run, and {email.verified ? email.member : 'the sender'} hasn't been answered.</p>
+      <div className="row wrap">
+        <Tip content="Run the agent on this email thread only. The sender's replies on it continue it, and they get its replies.">
+          <button type="button" className="button primary" disabled={decide.isPending} onClick={() => decide.mutate('thread')}>
+            Run this thread
+          </button>
+        </Tip>
+        {email.verified && (
+          <Tip content={`Add ${email.member} to Members, able to propose on this site, then run this thread.`}>
+            <button type="button" className="button" disabled={decide.isPending} onClick={() => decide.mutate('sender')}>
+              Admit {email.member} and run
+            </button>
+          </Tip>
+        )}
+        <Tip content="Archive it without running it. The sender hears nothing.">
+          <button type="button" className="button danger" disabled={decide.isPending} onClick={() => decide.mutate('reject')}>
+            Reject
+          </button>
+        </Tip>
+      </div>
+      {decide.error && <p className="error">{decide.error.message}</p>}
+    </div>
+  )
+}
+
+export function SessionPage({ site, id, me, admin }: { site: string; id: string; me: string; admin: boolean }) {
   const detail = useSession(site, id)
   if (detail.error) return detail.error instanceof ApiError && detail.error.status === 404 ? <NotFound /> : <p className="error">{detail.error.message}</p>
   if (!detail.data) return null
-  const { site: s, session, proposal, journal, events, usage } = detail.data
+  const { site: s, session, proposal, journal, events, usage, email } = detail.data
   const mine = session.createdBy === me
   const pr = prOf(events)
   return (
@@ -251,7 +284,8 @@ export function SessionPage({ site, id, me }: { site: string; id: string; me: st
       {session.attentionMessage && session.lifecycle !== 'error' && (
         <p className={session.attention === 'blocked' ? 'error' : 'muted'}>{session.attentionMessage}</p>
       )}
-      {mine && !FINISHED.includes(session.lifecycle) && <Controls site={site} session={session} journal={journal} />}
+      {email?.status === 'held' && admin && <HeldControls site={site} session={session} email={email} />}
+      {mine && !FINISHED.includes(session.lifecycle) && (!email || email.status === 'open') && <Controls site={site} session={session} journal={journal} />}
 
       <h2>History</h2>
       <ol className="events">

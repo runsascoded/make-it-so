@@ -11,6 +11,7 @@ import { invalidScopes, isAdmin, roleFor } from '../scopes'
 import type { Members, Meta, SiteSummary } from '../types'
 import { hasType, MAX_ATTACHMENTS, MAX_UPLOAD_BYTES, UPLOAD_TYPES, UPLOADS_PER_DAY, uploadName } from '../uploads'
 import { devSignInEnabled, mailer } from './auth'
+import { decideHold, emailDeps } from './email'
 import type { Gate } from './auth'
 import type { Env } from './env'
 import { HttpError, json, jsonBody, optString } from './http'
@@ -70,7 +71,7 @@ async function route(req: Request, env: Env, config: MisConfig, gate: Gate, url:
     return uploads(req, env, s, member, up[2] ? decodeURIComponent(up[2]) : null)
   }
 
-  const m = path.match(/^\/api\/sites\/([^/]+)(\/sessions(?:\/([^/]+)(\/run|\/messages)?)?)?$/)
+  const m = path.match(/^\/api\/sites\/([^/]+)(\/sessions(?:\/([^/]+)(\/run|\/messages|\/hold)?)?)?$/)
   const summary = m && siteSummary(config, decodeURIComponent(m[1]), member)
   if (!m || !summary) return json({ error: 'not found' }, 404)
   const site = summary.id
@@ -101,11 +102,26 @@ async function route(req: Request, env: Env, config: MisConfig, gate: Gate, url:
     return json(created, 201)
   }
 
+  if (m[3] && m[4] === '/hold' && method === 'POST') {
+    // Held email: admins run it, admit its sender, or reject it (`decideHold`).
+    if (!isAdmin(member.scopes)) return json({ error: 'admins only' }, 403)
+    const decision = (await jsonBody(req)).decision
+    if (decision !== 'thread' && decision !== 'sender' && decision !== 'reject')
+      return json({ error: 'decision must be thread, sender or reject' }, 400)
+    if (!env.RUNNERS && decision !== 'reject') return json({ error: 'this deployment has no session runners' }, 503)
+    const r = await decideHold(env, emailDeps(env, config).run, { site, sessionId: decodeURIComponent(m[3]), decision, admin: member.email })
+    if (!r.ok) return json({ error: r.error }, r.status)
+    return json({ thread: await db.emailThread(decodeURIComponent(m[3])) })
+  }
+
   if (m[3] && m[4] && method === 'POST') {
     const session = await db.getSession(decodeURIComponent(m[3]), site, viewer)
     if (!session) return json({ error: 'not found' }, 404)
     // A session's agent acts for the member who started it, on their budget.
     if (session.createdBy !== member.email) return json({ error: 'only the member who started a session can use it' }, 403)
+    // Held email waits for an admin, whoever its `From:` names.
+    const thread = await db.emailThread(session.id)
+    if (thread && thread.status !== 'open') return json({ error: `this emailed request is ${thread.status === 'held' ? 'held for an admin' : 'rejected'}` }, 409)
     const proposal = await db.getProposal(session.proposalId, site, viewer)
     if (!proposal) throw new Error(`session ${session.id} has no visible proposal ${session.proposalId}`)
     const runner = () => {
@@ -139,14 +155,15 @@ async function route(req: Request, env: Env, config: MisConfig, gate: Gate, url:
   if (m[3] && !m[4] && method === 'GET') {
     const session = await db.getSession(decodeURIComponent(m[3]), site, viewer)
     if (!session) return json({ error: 'not found' }, 404)
-    const [proposal, journal, events, usage] = await Promise.all([
+    const [proposal, journal, events, usage, email] = await Promise.all([
       // Visible whenever its session is
       db.getProposal(session.proposalId, site, viewer),
       db.journal(session.id),
       db.events(session.proposalId),
       db.sessionUsage(session.id),
+      db.emailThread(session.id),
     ])
-    return json({ site: summary, session, proposal, journal, events, usage })
+    return json({ site: summary, session, proposal, journal, events, usage, email })
   }
 
   return json({ error: 'not found' }, 404)

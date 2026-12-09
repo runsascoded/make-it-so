@@ -127,17 +127,16 @@ export function stripQuoted(body: string): string {
 /** Addresses that never represent a person asking for something. */
 const ROBOTS = /^(no-?reply|donotreply|mailer-daemon|postmaster|bounces?)(\+|@|$)/i
 
-export type DropReason = 'automated' | 'unverified' | 'empty' | 'own'
+export type DropReason = 'automated' | 'empty' | 'own'
 
 /**
- * Whether a message may become a request, before asking who sent it. `own`: make-it-so's own addresses. Failures
- * are dropped silently: a reply to a forged `From:` would make make-it-so a spam relay, and a reply to a robot
- * starts a loop.
+ * Whether a message may become a request, before asking who sent it (and whether DMARC vouches for that: the
+ * handler holds unverified mail for an admin). `own`: make-it-so's own addresses. Failures are dropped silently: a
+ * reply to a robot starts a loop.
  */
 export function screen(e: Inbound, own: string[]): { ok: true; text: string } | { ok: false; reason: DropReason } {
   if (e.autoSubmitted || e.listId || ROBOTS.test(e.from)) return { ok: false, reason: 'automated' }
   if (own.includes(e.from)) return { ok: false, reason: 'own' }
-  if (!e.dmarc) return { ok: false, reason: 'unverified' }
   const text = stripQuoted(e.text)
   if (!text && !e.attachments.length) return { ok: false, reason: 'empty' }
   return { ok: true, text }

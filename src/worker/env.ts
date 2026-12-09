@@ -18,6 +18,8 @@ export interface Env {
   DEV_SIGNIN?: string
   /** `console` in `.dev.vars` only: emailed codes are logged instead of sent, on a loopback host. */
   DEV_MAIL?: string
+  /** A Discord webhook (a secret) for admins' pings: email held for them (`notify.ts`). Without it, none. */
+  DISCORD_WEBHOOK_URL?: string
   /**
    * Model access for sandboxes, injected by the outbound proxy (`outbound.ts`); sandboxes never hold either.
    * `AI_GATEWAY_URL` is the org's gateway's Anthropic endpoint (`https://gateway.ai.cloudflare.com/v1/<account>/<gateway>/anthropic`),

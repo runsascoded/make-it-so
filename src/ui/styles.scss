@@ -184,6 +184,15 @@ code {
   }
 }
 
+// Held email's decision, for admins.
+.panel.held {
+  margin: 0.8rem 0;
+
+  p {
+    margin: 0 0 0.6rem;
+  }
+}
+
 .field {
   display: flex;
   flex-direction: column;

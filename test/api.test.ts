@@ -81,7 +81,9 @@ beforeAll(async () => {
 })
 
 beforeEach(async () => {
-  await env.DB.batch(['uploads', 'usage', 'proposal_events', 'journal', 'sessions', 'proposals'].map(t => env.DB.prepare(`DELETE FROM ${t}`)))
+  await env.DB.batch(
+    ['uploads', 'usage', 'proposal_events', 'journal', 'email_messages', 'email_threads', 'sessions', 'proposals'].map(t => env.DB.prepare(`DELETE FROM ${t}`)),
+  )
   await env.AUTH_DB.batch(['allowed_emails', 'pending_auth'].map(t => env.AUTH_DB.prepare(`DELETE FROM ${t}`)))
 })
 
@@ -308,6 +310,7 @@ describe('sites and sessions', () => {
           { kind: 'session', actor: ED, sessionId: session.id, createdAt: t, detail: null },
         ],
         usage: { calls: 0, costMicroUsd: 0, turns: [] },
+        email: null,
       },
     })
     // The session's model use, as the outbound proxy recorded it; an unpriced call counts as nothing.
@@ -474,6 +477,42 @@ describe('sites and sessions', () => {
       [1, 0, 'user', { text: 'Add the March cleanup' }],
       [1, 1, 'status', { text: `The sandbox failed: ${message}`, status: 'error' }],
     ])
+  })
+})
+
+describe('held email', () => {
+  it("is for admins to decide on, and its session can't be used meanwhile, whoever its From: names", async () => {
+    await allow(ED, ['www:propose'])
+    await allow(PUB, ['www:approve'])
+    // Unverified mail naming a member: held like a stranger's.
+    const db = store(env.DB)
+    const { session } = await db.createSession({ site: 'www', viewer: { email: ED, publisher: false }, title: 'Add the cleanup', prompt: 'Add the cleanup' })
+    await db.addEmailThread({ sessionId: session.id, member: ED, subject: 'Add the cleanup', held: true, verified: false })
+    const url = `/api/sites/www/sessions/${session.id}`
+    const hold = (cookie: string, decision: unknown) => json(`${url}/hold`, { method: 'POST', body: { decision }, cookie })
+    const [ed, pub, admin] = [await signIn(ED), await signIn(PUB), await signIn(ADMIN)]
+    const thread = { sessionId: session.id, member: ED, subject: 'Add the cleanup', status: 'held', verified: false, decision: null }
+    expect([
+      await json(`${url}/messages`, { method: 'POST', body: { text: 'Go ahead' }, cookie: ed }),
+      await json(`${url}/run`, { method: 'POST', body: {}, cookie: ed }),
+      await hold(pub, 'thread'),
+      await hold(admin, 'maybe'),
+      await hold(admin, 'sender'),
+      (await json(url, { cookie: admin })).body.email,
+      await hold(admin, 'reject'),
+      await hold(admin, 'thread'),
+    ]).toEqual([
+      { status: 409, body: { error: 'this emailed request is held for an admin' } },
+      { status: 409, body: { error: 'this emailed request is held for an admin' } },
+      { status: 403, body: { error: 'admins only' } },
+      { status: 400, body: { error: 'decision must be thread, sender or reject' } },
+      { status: 400, body: { error: "the sender's address wasn't verified, so it can't be admitted; run this thread instead" } },
+      thread,
+      { status: 200, body: { thread: { ...thread, status: 'rejected', decision: 'reject' } } },
+      { status: 409, body: { error: 'this email is not held: an admin has decided on it' } },
+    ])
+    const after = (await json(url, { cookie: admin })).body.session
+    expect([after.lifecycle, after.attentionMessage]).toEqual(['archived', `Rejected by ${ADMIN}`])
   })
 })
 

@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import type { Block, Members, Meta, Proposal, ProposalEvent, Session, SessionUsage, SiteSummary } from '../types'
+import type { Block, EmailThread, HoldDecision, Members, Meta, Proposal, ProposalEvent, Session, SessionUsage, SiteSummary } from '../types'
 import type { Attachment } from '../uploads'
 
 export class ApiError extends Error {
@@ -60,6 +60,8 @@ export interface SessionDetail {
   journal: Block[]
   events: ProposalEvent[]
   usage: SessionUsage
+  /** The session's email thread, if it started by email. */
+  email: EmailThread | null
 }
 
 const sessionUrl = (site: string, id: string) => `/api/sites/${encodeURIComponent(site)}/sessions/${encodeURIComponent(id)}`
@@ -81,6 +83,15 @@ export function useRunSession(site: string, id: string) {
   const qc = useQueryClient()
   return useMutation({
     mutationFn: () => call<{ status: 'started' | 'running' | 'failed' }>(`${sessionUrl(site, id)}/run`, { method: 'POST', body: {} }),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ['session', site, id] }),
+  })
+}
+
+/** An admin's decision on held email: run the thread, admit its sender and run it, or reject it. */
+export function useDecideHold(site: string, id: string) {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: (decision: HoldDecision) => call<{ thread: EmailThread }>(`${sessionUrl(site, id)}/hold`, { method: 'POST', body: { decision } }),
     onSuccess: () => qc.invalidateQueries({ queryKey: ['session', site, id] }),
   })
 }

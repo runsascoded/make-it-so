@@ -1,6 +1,6 @@
 /** make-it-so's D1 tables (`migrations/`): proposals, sessions, the chat journal, proposal events, usage. */
 import { branchFor, newId } from '../ids'
-import type { Block, Lifecycle, Proposal, ProposalEvent, ProposalStatus, Session, SessionUsage } from '../types'
+import type { Block, EmailThread, HoldDecision, Lifecycle, Proposal, ProposalEvent, ProposalStatus, Session, SessionUsage } from '../types'
 import type { Draft } from '../runner/events'
 import type { Attachment } from '../uploads'
 import type { Usage } from '../usage'
@@ -126,11 +126,6 @@ export interface NewSession {
 /** A user block's body: the member's text, and the files attached to it. */
 const messageBody = (text: string, attachments: Attachment[]) => (attachments.length ? { text, attachments } : { text })
 
-export interface EmailThread {
-  sessionId: string
-  member: string
-  subject: string
-}
 
 export function store(db: D1Database, ids: () => string = newId) {
   /** Attach uploads to their session; `attachable` checked that they're free. */
@@ -464,17 +459,37 @@ export function store(db: D1Database, ids: () => string = newId) {
     /** The session an email thread is, if it's one. */
     async emailThread(sessionId: string): Promise<EmailThread | null> {
       const r = await db
-        .prepare('SELECT session_id, member, subject FROM email_threads WHERE session_id = ?')
+        .prepare('SELECT session_id, member, subject, status, verified, decision FROM email_threads WHERE session_id = ?')
         .bind(sessionId)
-        .first<{ session_id: string; member: string; subject: string }>()
-      return r ? { sessionId: r.session_id, member: r.member, subject: r.subject } : null
+        .first<{ session_id: string; member: string; subject: string; status: EmailThread['status']; verified: number; decision: HoldDecision | null }>()
+      return r ? { sessionId: r.session_id, member: r.member, subject: r.subject, status: r.status, verified: r.verified === 1, decision: r.decision } : null
     },
 
-    async addEmailThread(t: EmailThread) {
+    async addEmailThread(t: { sessionId: string; member: string; subject: string; held?: boolean; verified?: boolean }) {
       await db
-        .prepare('INSERT INTO email_threads (session_id, member, subject, created_at) VALUES (?, ?, ?, ?)')
-        .bind(t.sessionId, t.member, t.subject, now())
+        .prepare('INSERT INTO email_threads (session_id, member, subject, created_at, status, verified) VALUES (?, ?, ?, ?, ?, ?)')
+        .bind(t.sessionId, t.member, t.subject, now(), t.held ? 'held' : 'open', t.verified === false ? 0 : 1)
         .run()
+    },
+
+    /** Threads held on a site since `since`: a cap on how many a day can ask for an admin. */
+    async countHeldSince(site: string, since: number): Promise<number> {
+      const r = await db
+        .prepare(
+          "SELECT COUNT(*) AS n FROM email_threads t JOIN sessions s ON s.id = t.session_id WHERE s.site = ? AND t.created_at >= ? AND (t.status = 'held' OR t.decision IS NOT NULL)",
+        )
+        .bind(site, since)
+        .first<{ n: number }>()
+      return r?.n ?? 0
+    },
+
+    /** An admin's decision on a held thread; false if it isn't held (another admin decided first). */
+    async decideHold(sessionId: string, decision: HoldDecision, by: string): Promise<boolean> {
+      const r = await db
+        .prepare("UPDATE email_threads SET status = ?, decision = ?, decided_by = ?, decided_at = ? WHERE session_id = ? AND status = 'held'")
+        .bind(decision === 'reject' ? 'rejected' : 'open', decision, by, now(), sessionId)
+        .run()
+      return r.meta.changes > 0
     },
 
     /**
