@@ -307,15 +307,22 @@ describe('sites and sessions', () => {
           { kind: 'created', actor: ED, sessionId: null, createdAt: t, detail: null },
           { kind: 'session', actor: ED, sessionId: session.id, createdAt: t, detail: null },
         ],
-        usage: { calls: 0, costMicroUsd: 0 },
+        usage: { calls: 0, costMicroUsd: 0, turns: [] },
       },
     })
     // The session's model use, as the outbound proxy recorded it; an unpriced call counts as nothing.
     const db = store(env.DB)
     const usage = { model: 'claude-opus-5-5', inputTokens: 10, outputTokens: 5, cacheReadTokens: 0, cacheWrite5mTokens: 0, cacheWrite1hTokens: 0, fast: false }
-    await db.recordUsage({ member: ED, site: 'www', sessionId: session.id, turn: 1, usage, costMicroUsd: 412_000 })
-    await db.recordUsage({ member: ED, site: 'www', sessionId: session.id, turn: 1, usage, costMicroUsd: null })
-    expect((await json(`/api/sites/www/sessions/${session.id}`, { cookie: ed })).body.usage).toEqual({ calls: 2, costMicroUsd: 412_000 })
+    // Before the first turn is taken, a call has no turn; then calls go against the turn under way.
+    await db.recordUsage({ member: ED, site: 'www', sessionId: session.id, usage, costMicroUsd: 412_000 })
+    await db.claimTurn(session.id, 1)
+    await db.recordUsage({ member: ED, site: 'www', sessionId: session.id, usage, costMicroUsd: 30_000 })
+    await db.recordUsage({ member: ED, site: 'www', sessionId: session.id, usage, costMicroUsd: null })
+    expect((await json(`/api/sites/www/sessions/${session.id}`, { cookie: ed })).body.usage).toEqual({
+      calls: 3,
+      costMicroUsd: 442_000,
+      turns: [{ turn: 1, costMicroUsd: 30_000 }],
+    })
     expect(await json('/api/sites/www', { cookie: ed })).toEqual({
       status: 200,
       body: { site: { id: 'www', name: 'www', url: 'https://www.example.org', role: 'propose' }, sessions: [session], proposals: [proposal] },

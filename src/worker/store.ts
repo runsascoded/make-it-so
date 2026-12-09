@@ -519,11 +519,18 @@ export function store(db: D1Database, ids: () => string = newId) {
     },
 
     async sessionUsage(sessionId: string): Promise<SessionUsage> {
-      const row = await db
-        .prepare('SELECT COUNT(*) AS calls, COALESCE(SUM(cost_microusd), 0) AS cost FROM usage WHERE session_id = ?')
-        .bind(sessionId)
-        .first<{ calls: number; cost: number }>()
-      return { calls: row?.calls ?? 0, costMicroUsd: row?.cost ?? 0 }
+      const [all, turns] = await db.batch<{ turn: number | null; calls: number; cost: number }>([
+        db.prepare('SELECT NULL AS turn, COUNT(*) AS calls, COALESCE(SUM(cost_microusd), 0) AS cost FROM usage WHERE session_id = ?').bind(sessionId),
+        db
+          .prepare('SELECT turn, COUNT(*) AS calls, COALESCE(SUM(cost_microusd), 0) AS cost FROM usage WHERE session_id = ? AND turn IS NOT NULL GROUP BY turn ORDER BY turn')
+          .bind(sessionId),
+      ])
+      const row = all.results[0]
+      return {
+        calls: row?.calls ?? 0,
+        costMicroUsd: row?.cost ?? 0,
+        turns: turns.results.map(r => ({ turn: r.turn!, costMicroUsd: r.cost })),
+      }
     },
 
     /** A member's estimated model spend on a site since `since`, in millionths of a dollar. */
@@ -535,19 +542,22 @@ export function store(db: D1Database, ids: () => string = newId) {
       return row?.spent ?? 0
     },
 
-    async recordUsage(r: { member: string; site: string; sessionId: string; turn: number | null; usage: Usage; costMicroUsd: number | null }) {
+    /**
+     * A model call's usage, against the session's turn under way: the latest that make-it-so has claimed (one with more
+     * than the member's messages), since a message for the next turn can arrive during it. Null before the first.
+     */
+    async recordUsage(r: { member: string; site: string; sessionId: string; usage: Usage; costMicroUsd: number | null }) {
       const u = r.usage
       await db
         .prepare(
           `INSERT INTO usage (member, site, session_id, turn, created_at, model, input_tokens, output_tokens,
              cache_read_tokens, cache_write_tokens, cost_microusd)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           VALUES (?1, ?2, ?3, (SELECT MAX(turn) FROM journal WHERE session_id = ?3 AND kind <> 'user'), ?4, ?5, ?6, ?7, ?8, ?9, ?10)`,
         )
         .bind(
           r.member,
           r.site,
           r.sessionId,
-          r.turn,
           now(),
           u.model,
           u.inputTokens,

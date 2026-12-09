@@ -392,7 +392,7 @@ export function runnerClass(config: MisConfig) {
 
       const outbound = (this.ctx.exports as unknown as { Outbound: OutboundStub }).Outbound
       const props = (target: OutboundProps['target']): { props: OutboundProps } => ({
-        props: { target, site: s.init.site, session: s.init.session, member: s.init.member, turn: null },
+        props: { target, site: s.init.site, session: s.init.session, member: s.init.member },
       })
       // Hosts first: the catch-alls registered after them would otherwise take precedence.
       for (const [host, target] of INTERCEPTS) await c.interceptOutboundHttps(host, outbound(props(target)))

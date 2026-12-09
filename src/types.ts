@@ -49,6 +49,8 @@ export interface SessionUsage {
   calls: number
   /** make-it-so's estimate, in millionths of a dollar; unpriced models count as nothing. */
   costMicroUsd: number
+  /** The estimate by turn, for turns with model calls, in order. */
+  turns: { turn: number; costMicroUsd: number }[]
 }
 
 export interface ProposalEvent {

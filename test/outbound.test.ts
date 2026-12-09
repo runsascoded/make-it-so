@@ -33,6 +33,13 @@ beforeEach(async () => {
   await testEnv.DB.batch(['usage', 'proposal_events', 'journal', 'sessions', 'proposals'].map(t => testEnv.DB.prepare(`DELETE FROM ${t}`)))
   const created = await store(testEnv.DB).createSession({ site: 'www', viewer: { email: ME, publisher: false }, title: null, prompt: null })
   session = created.session.id
+  // Three turns taken, and a message for the next waiting: usage goes against turn 3.
+  const db = store(testEnv.DB)
+  for (const turn of [1, 2, 3]) {
+    await db.addMessage(session, ME, `Request ${turn}`)
+    await db.claimTurn(session, turn)
+  }
+  await db.addMessage(session, ME, 'Request 4')
 })
 
 interface Sent {
@@ -61,7 +68,7 @@ async function run(
       ...o.env,
     },
     config: CONFIG,
-    props: { target, site: 'www', session, member: ME, turn: 3 },
+    props: { target, site: 'www', session, member: ME },
     upstream: async r => {
       sent.push({ method: r.method, url: r.url, headers: Object.fromEntries(r.headers), body: r.body ? await r.text() : null })
       return (o.reply ?? (() => new Response('upstream')))(r)

@@ -19,13 +19,12 @@ import { store } from './store'
 
 export type OutboundTarget = 'model' | 'git' | 'npm' | 'tarball' | 'deny'
 
-/** Bound per intercept by the session Durable Object; re-bound at each turn so usage carries the turn number. */
+/** Bound per intercept by the session Durable Object when it starts the container. Usage finds its turn in the journal. */
 export interface OutboundProps {
   target: OutboundTarget
   site: string
   session: string
   member: string
-  turn: number | null
 }
 
 /** Hosts the container may reach, in the order the Durable Object registers them (before its catch-all `deny`). */
@@ -145,7 +144,6 @@ async function model(req: Request, url: URL, d: OutboundDeps): Promise<Response>
         member: props.member,
         site: props.site,
         sessionId: props.session,
-        turn: props.turn,
         usage,
         costMicroUsd: costMicroUsd(usage),
       })

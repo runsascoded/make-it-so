@@ -111,13 +111,14 @@ function JournalBlock({ site, b }: { site: string; b: Block }) {
 }
 
 /** A turn's working steps, folded once the agent has answered; open while it works. */
-function StepsBlock({ site, g }: { site: string; g: Steps }) {
+function StepsBlock({ site, g, costMicroUsd }: { site: string; g: Steps; costMicroUsd: number | null }) {
   const n = `${g.actions} step${g.actions === 1 ? '' : 's'}`
   const secs = g.durationMs === null ? '' : `, ${Math.max(1, Math.round(g.durationMs / 1000))} s`
+  const cost = costMicroUsd === null ? '' : `, $${(costMicroUsd / 1e6).toFixed(2)}`
   return (
     <li className="block steps">
       <details open={!g.ended}>
-        <summary className="muted">{g.ended ? `The agent's work: ${n}${secs}` : `Working: ${n} so far`}</summary>
+        <summary className="muted">{g.ended ? `The agent's work: ${n}${secs}${cost}` : `Working: ${n} so far`}</summary>
         <ol className="journal">
           {g.steps.map(b => (
             <JournalBlock key={`${b.turn}.${b.seq}`} site={site} b={b} />
@@ -236,7 +237,12 @@ export function SessionPage({ site, id, me }: { site: string; id: string; me: st
             'block' in it ? (
               <JournalBlock key={`${it.block.turn}.${it.block.seq}`} site={site} b={it.block} />
             ) : (
-              <StepsBlock key={`${it.steps.turn}.steps`} site={site} g={it.steps} />
+              <StepsBlock
+                key={`${it.steps.turn}.steps`}
+                site={site}
+                g={it.steps}
+                costMicroUsd={usage.turns.find(t => t.turn === it.steps.turn)?.costMicroUsd ?? null}
+              />
             ),
           )}
         </ol>
