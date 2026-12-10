@@ -44,6 +44,7 @@ export class Runner extends runnerClass(TEST_CONFIG) {
   protected override mailer(): SendMail {
     return async m => {
       sentMail.push(m)
+      return m.messageId
     }
   }
 

@@ -71,7 +71,7 @@ describe('parseConfig', () => {
     const { sites, ...rest } = parseConfig(epcConfig)
     const { prompt, ...www } = sites.www
     expect([rest, Object.keys(sites), www, prompt.split('. ')[0]]).toEqual([
-      { org: 'Embankment Preservation Coalition', url: null, admins: ['ryan@embankment.org'], loginHost: null },
+      { org: 'Embankment Preservation Coalition', url: 'https://mis.embankment.org', admins: ['ryan@embankment.org'], loginHost: null },
       ['www'],
       {
         name: 'embankment.org',
@@ -90,6 +90,7 @@ describe('parseConfig', () => {
         previewHost: 'epc-www-preview.ryan-b49.workers.dev',
         model: 'claude-opus-5-5',
         limits: { proposalsPerDay: 10, usdPerDay: 10 },
+        email: { address: 'www@mis.embankment.org' },
       },
       "You edit the Embankment Preservation Coalition's website, embankment.org, for its board and volunteers",
     ])

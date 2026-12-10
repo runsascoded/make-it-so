@@ -9,7 +9,12 @@ export interface Env {
   /** The session Durable Objects, each owning a sandbox container (`runner.ts`). */
   RUNNERS?: DurableObjectNamespace<Runner>
   SESSION_SECRET: string
-  /** Emailed codes, in bundled identity mode. Without both, email codes are off (503). */
+  /**
+   * How it sends email: Cloudflare's Email Service (a `send_email` binding; the sending domain must be onboarded), or
+   * Resend. Emailed codes, in bundled identity mode, also need `MAIL_FROM`; without it they're off (503). Replies to
+   * email sessions come from their site's own address.
+   */
+  EMAIL?: SendEmail
   RESEND_API_KEY?: string
   MAIL_FROM?: string
   /** The login host client's secret, in login-host mode. */

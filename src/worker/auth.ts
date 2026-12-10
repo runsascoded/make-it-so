@@ -1,7 +1,7 @@
 /**
  * Sign-in, through `@open-athena/auth` in one of two modes:
  *
- * - bundled (no `loginHost` in config): emailed codes (a magic link plus a 6-digit code), sent through Resend;
+ * - bundled (no `loginHost` in config): emailed codes (a magic link plus a 6-digit code), sent through Cloudflare or Resend;
  * - login host: an OIDC client of the org's existing login host (OA: `login.oa.dev`).
  *
  * Either way the controller keeps its own sessions and allowlist (`AUTH_DB`), and the allowlist decides who gets in:
@@ -13,6 +13,7 @@ import { d1Allowlist, d1AuditSink, d1GrantStore, d1PendingAuthStore, d1ProfileSt
 import { oidcCallback, oidcStart } from '@open-athena/auth/oidc'
 import { resendEmail } from '@open-athena/auth/resend'
 import type { MisConfig } from '../config'
+import { cloudflareSend } from '../email/outbound'
 import { ADMIN_SCOPE } from '../scopes'
 import type { Env } from './env'
 import { NO_STORE, json } from './http'
@@ -41,9 +42,27 @@ const consoleMail: SendEmail = async msg => {
   return { ok: true }
 }
 
+const cloudflareCodes = (binding: NonNullable<Env['EMAIL']>, from: string): SendEmail => async msg => {
+  const { to, subject, text, html, replyTo } = msg
+  try {
+    const id = await cloudflareSend(binding, {
+      from: msg.from ?? from,
+      to: [to].flat(),
+      subject,
+      text,
+      ...(html ? { html } : {}),
+      ...(replyTo ? { replyTo } : {}),
+    })
+    return { ok: true, id }
+  } catch (e) {
+    return { ok: false, error: (e as Error).message }
+  }
+}
+
 /** How emailed codes are delivered here, or null when they're off (login-host mode, or no mailer configured). */
 export function mailer(config: MisConfig, env: Env, url: URL): { send: SendEmail; from: string } | null {
   if (config.loginHost) return null
+  if (env.EMAIL && env.MAIL_FROM) return { send: cloudflareCodes(env.EMAIL, env.MAIL_FROM), from: env.MAIL_FROM }
   if (env.RESEND_API_KEY && env.MAIL_FROM)
     return { send: resendEmail({ apiKey: env.RESEND_API_KEY, from: env.MAIL_FROM }), from: env.MAIL_FROM }
   if (env.DEV_MAIL === 'console' && isLoopback(url)) return { send: consoleMail, from: 'make-it-so <dev@localhost>' }

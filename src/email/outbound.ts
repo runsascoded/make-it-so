@@ -14,16 +14,66 @@ export interface Outgoing {
   text: string
   /** The site's address, plus-addressed with the session (`replyAddress`), so a reply finds it. */
   replyTo: string
-  /** Without angle brackets. */
+  /** Without angle brackets; a suggestion, where the mailer picks its own (`SendMail`). */
   messageId: string
   inReplyTo: string | null
   references: string[]
 }
 
-/** Sends a message, or throws saying why it couldn't. */
-export type SendMail = (m: Outgoing) => Promise<void>
+/**
+ * Sends a message, or throws saying why it couldn't. Answers with the Message-ID it went out with, without angle
+ * brackets: Cloudflare sets its own, and replies name that one.
+ */
+export type SendMail = (m: Outgoing) => Promise<string>
 
 const angled = (id: string) => `<${id}>`
+const bare = (id: string) => id.trim().replace(/^<|>$/g, '')
+
+/** Cloudflare refuses a message with a header value longer than this. */
+const MAX_HEADER_BYTES = 2048
+
+/** `References` within `max` bytes: the thread's first message, which clients group by, then the latest that fit. */
+export function fitReferences(ids: string[], max = MAX_HEADER_BYTES): string {
+  const size = (s: string) => new TextEncoder().encode(s).length
+  const [first, ...rest] = ids.map(angled)
+  if (first === undefined || size(first) > max) return ''
+  const kept: string[] = []
+  let room = max - size(first)
+  for (const id of rest.reverse()) {
+    room -= size(id) + 1
+    if (room < 0) break
+    kept.unshift(id)
+  }
+  return [first, ...kept].join(' ')
+}
+
+/** `"Name" <address>` as the binding takes it. */
+function address(from: string): string | EmailAddress {
+  const m = /^\s*"?([^"<]*?)"?\s*<([^<>]+)>\s*$/.exec(from)
+  if (!m) return from.trim()
+  return m[1] ? { name: m[1], email: m[2]! } : m[2]!
+}
+
+/** Cloudflare's Email Service, through a `send_email` binding. It sets `Message-ID` and `Date` itself. */
+export async function cloudflareSend(binding: SendEmail, m: Omit<EmailMessageBuilder, 'from' | 'to'> & { from: string; to: string | string[] }): Promise<string> {
+  try {
+    const { messageId } = await binding.send({ ...m, from: address(m.from) })
+    return bare(messageId)
+  } catch (e) {
+    const { code, message } = e as { code?: string; message?: string }
+    throw new Error(`cloudflare email${code ? ` ${code}` : ''}: ${message ?? String(e)}`)
+  }
+}
+
+export function cloudflareMail(binding: SendEmail): SendMail {
+  return m => {
+    const headers: Record<string, string> = { 'Auto-Submitted': 'auto-replied' }
+    if (m.inReplyTo) headers['In-Reply-To'] = angled(m.inReplyTo)
+    const references = fitReferences(m.references)
+    if (references) headers.References = references
+    return cloudflareSend(binding, { from: m.from, to: m.to, subject: m.subject, text: m.text, replyTo: m.replyTo, headers })
+  }
+}
 
 /** Resend's API, which takes the threading headers as custom headers. */
 export function resendMail(apiKey: string, fetcher: typeof fetch = fetch): SendMail {
@@ -37,12 +87,14 @@ export function resendMail(apiKey: string, fetcher: typeof fetch = fetch): SendM
       body: JSON.stringify({ from: m.from, to: [m.to], subject: m.subject, text: m.text, reply_to: m.replyTo, headers }),
     })
     if (!res.ok) throw new Error(`resend ${res.status}: ${(await res.text().catch(() => '')).slice(0, 200)}`)
+    return m.messageId
   }
 }
 
 /** Local development: the message in the Worker's log instead of sent. */
 export const consoleMail: SendMail = async m => {
   console.log(`[make-it-so dev mail] to ${m.to}, reply-to ${m.replyTo}: ${m.subject}\n${m.text}`)
+  return m.messageId
 }
 
 /** The site's address with the session as its plus-address: replies to it continue the session. */

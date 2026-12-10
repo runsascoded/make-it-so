@@ -1,0 +1,50 @@
+// EPC's make-it-so Worker, in EPC's own Cloudflare account, apart from the site's Workers (`epc-www`,
+// `epc-www-preview`) and databases. Deploy with `scripts/deploy epc`. Secrets are set on the Worker, never here:
+// SESSION_SECRET, ANTHROPIC_API_KEY, GITHUB_TOKEN, DISCORD_WEBHOOK_URL (`src/worker/env.ts`).
+{
+  "$schema": "../../node_modules/wrangler/config-schema.json",
+  "name": "make-it-so",
+  // Pinned, so a shell set up for another org's account can't deploy there.
+  "account_id": "b49396b0d833802fc9aa568c91e7e15c",
+  "main": "../../src/worker/index.ts",
+  "compatibility_date": "2026-11-01",
+  // `mis` also receives the site's email (Email Routing's MX records); a Worker's custom domain sits beside those.
+  "routes": [{ "pattern": "mis.embankment.org", "custom_domain": true }],
+  "workers_dev": false,
+  "preview_urls": false,
+  "assets": {
+    "binding": "ASSETS",
+    "not_found_handling": "single-page-application",
+    "run_worker_first": ["/api/*", "/auth/*", "/dev/*"],
+  },
+  // Sign-in codes come from MAIL_FROM, and replies to email sessions from the site's address.
+  "send_email": [{ "name": "EMAIL", "allowed_sender_addresses": ["signin@mis.embankment.org", "www@mis.embankment.org"] }],
+  "vars": { "MAIL_FROM": "make-it-so <signin@mis.embankment.org>" },
+  "d1_databases": [
+    {
+      // @open-athena/auth: sessions, the allowlist, pending email codes, the access log
+      "binding": "AUTH_DB",
+      "database_name": "make-it-so-auth",
+      "database_id": "00000000-0000-4000-8000-000000000001",
+      "migrations_dir": "../../node_modules/@open-athena/auth/migrations",
+    },
+    {
+      "binding": "DB",
+      "database_name": "make-it-so",
+      "database_id": "00000000-0000-4000-8000-000000000002",
+      "migrations_dir": "../../migrations",
+    },
+  ],
+  // One Durable Object per session, each owning a sandbox container built from `runner/Dockerfile`.
+  "durable_objects": { "bindings": [{ "name": "RUNNERS", "class_name": "Runner" }] },
+  "exports": { "Runner": { "type": "durable-object", "storage": "sqlite", "container": "make-it-so-runner" } },
+  "containers": [
+    {
+      "name": "make-it-so-runner",
+      "class_name": "Runner",
+      "scheduling_policy": "durable_object",
+      "images": { "runner": { "dockerfile": "../../runner/Dockerfile" } },
+    },
+  ],
+  "observability": { "enabled": true },
+}

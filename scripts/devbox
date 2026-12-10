@@ -58,7 +58,7 @@ EOF
     config=${3:-deployments/epc/make-it-so.jsonc}
     # `[v]ite`: a pattern that doesn't match this command's own shell. Only the server goes to the background, with
     # every descriptor redirected, so the SSH session ends; the first start builds the sandbox image (a minute or two).
-    ssh "$host" "$node cd $dir && { pkill -f '[v]ite' || true; } && sleep 1 && { MIS_CONFIG=$config MIS_CONTAINERS=1 setsid nohup pnpm dev >tmp/dev.log 2>&1 </dev/null & } && sleep 15 && tail -5 tmp/dev.log"
+    ssh "$host" "$node cd $dir && { pkill -f '[v]ite' || true; } && sleep 1 && { MIS_CONFIG=$config MIS_URL=http://127.0.0.1:4160 MIS_CONTAINERS=1 setsid nohup pnpm dev >tmp/dev.log 2>&1 </dev/null & } && sleep 15 && tail -5 tmp/dev.log"
     ;;
   log)
     ssh "$host" "tail -40 $dir/tmp/dev.log"

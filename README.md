@@ -2,7 +2,7 @@
 
 Agent-editable websites, self-hosted per organization on Cloudflare: an org's members sign in on its site, tell an agent what to change, review a preview, and a publisher approves it. "mis" for short.
 
-Design and status: [`specs/make-it-so.md`](specs/make-it-so.md). Built so far: slice 1, the controller skeleton (sign-in, per-site roles, site config, the database, and a UI for sites, sessions and members), and most of slice 2, the runner (a sandbox container per session running Claude Code, its egress proxy and metering, and the check on what it changes), not yet run against a real container. Nothing is deployed.
+Design and status: [`specs/make-it-so.md`](specs/make-it-so.md). Built so far: slice 1, the controller skeleton (sign-in, per-site roles, site config, the database, and a UI for sites, sessions and members), and most of slice 2, the runner (a sandbox container per session running Claude Code, its egress proxy and metering, and the check on what it changes), and sessions started by email ([`specs/email-sessions.md`](specs/email-sessions.md)). It has run whole sessions on a development VM. Nothing is deployed yet.
 
 ## Local development
 
@@ -49,5 +49,22 @@ MIS_CONFIG=deployments/epc/make-it-so.jsonc MIS_CONTAINERS=1 pnpm dev
 ```
 
 Without Docker here, run it on a Linux VM that has it (e.g. an [exe.dev] VM): `scripts/devbox setup <host>` installs Node and pnpm there if missing, pushes `main` over SSH, copies `dev/.dev.vars` and migrates; `scripts/devbox start <host>` starts the dev server with containers (EPC's config by default); `scripts/devbox tunnel <host>` serves it at http://127.0.0.1:4160, where dev sign-in works.
+
+## Deploying
+
+Each org's deployment is `deployments/<org>/`: its `make-it-so.jsonc` and a `wrangler.jsonc` pinning its Cloudflare account, which needs the Workers Paid plan for containers. The first time (`<org>` is also the name of the wrangler profile):
+
+```bash
+pnpm wrangler auth create <org>                              # sign in to the org's account
+pnpm wrangler d1 create make-it-so-auth --profile <org>      # put both databases' ids in wrangler.jsonc
+pnpm wrangler d1 create make-it-so --profile <org>
+pnpm wrangler email sending enable <mail domain> --profile <org>
+WRANGLER_PROFILE=<org> scripts/deploy <org>
+pnpm wrangler secret put SESSION_SECRET -c deployments/<org>/wrangler.jsonc --profile <org>   # and the others in src/worker/env.ts
+```
+
+Until `SESSION_SECRET` is set, the Worker answers everything with 503. For a site's email, add an Email Routing rule sending its exact address to the Worker, and turn on subaddressing in Email Routing's settings, since replies go to `<address>+<session>@…`.
+
+After that, `scripts/deploy <org>` migrates, builds and uploads the committed code, and `--dry-run` only builds. Docker builds the sandbox image; without it here, use a VM's: `DOCKER_HOST=ssh://<host> scripts/deploy <org>`.
 
 [exe.dev]: https://exe.dev

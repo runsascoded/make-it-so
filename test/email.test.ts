@@ -267,7 +267,7 @@ function handler() {
   const pings: string[] = []
   const deps = {
     run: async (i: RunnerInit) => void runs.push(i),
-    send: async (m: Outgoing) => void sent.push(m),
+    send: async (m: Outgoing) => (sent.push(m), m.messageId),
     notify: async (text: string) => void pings.push(text),
   }
   const receive = (r: Raw, to = SITE) => handleEmail({ to, raw: raw(r) }, env, TEST_CONFIG, deps)
@@ -498,7 +498,8 @@ describe('replyToTurn', () => {
     ])
     await db.recordCommit(proposalId, { headSha: 'c'.repeat(40), previewUrl: 'https://mis-x-www-preview.example.workers.dev/' })
     const sent: Outgoing[] = []
-    const send = async (m: Outgoing) => void sent.push(m)
+    // Cloudflare sends it under a Message-ID of its own.
+    const send = async (m: Outgoing) => (sent.push(m), 'cf-1@mis.example.org')
     await replyToTurn(env, TEST_CONFIG, id, 1, send)
     await replyToTurn(env, TEST_CONFIG, id, 1, send)
     expect(sent.length).toBe(1)
@@ -521,8 +522,9 @@ describe('replyToTurn', () => {
       references: ['d1@example.org'],
     })
     // The member's reply to it threads by In-Reply-To too, and the session's page says it was sent.
-    expect([await db.sessionForMessages([m.messageId]), (await db.journal(id)).map(b => [b.turn, b.seq, b.kind, b.body]).slice(-2)]).toEqual([
+    expect([await db.sessionForMessages(['cf-1@mis.example.org']), await db.sessionForMessages([m.messageId]), (await db.journal(id)).map(b => [b.turn, b.seq, b.kind, b.body]).slice(-2)]).toEqual([
       id,
+      null,
       [
         [1, 6, 'status', { text: 'GitHub refused a step (busy). The changes are kept, and the next turn tries again.', status: 'error' }],
         [1, 7, 'status', { text: `Emailed this turn's reply to ${ED}.`, status: 'done' }],
@@ -536,7 +538,7 @@ describe('replyToTurn', () => {
     const id = runs[0].session
     await store(env.DB).appendBlocks(id, 1, 1, [{ kind: 'status', body: { text: 'The sandbox failed: it did not become ready', status: 'error' } }])
     const sent: Outgoing[] = []
-    await replyToTurn(env, TEST_CONFIG, id, 1, async m => void sent.push(m))
+    await replyToTurn(env, TEST_CONFIG, id, 1, async m => (sent.push(m), m.messageId))
     expect(sent.map(m => m.text.split('\n\n'))).toEqual([
       [
         'The sandbox failed: it did not become ready',

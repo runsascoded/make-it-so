@@ -6,7 +6,7 @@
 import { d1Allowlist } from '@open-athena/auth/d1'
 import type { MisConfig, SiteConfig } from '../config'
 import { addressed, parseEmail, screen } from '../email/inbound'
-import { consoleMail, newMessageId, replyAddress, replySubject, resendMail, turnReplyText } from '../email/outbound'
+import { cloudflareMail, consoleMail, newMessageId, replyAddress, replySubject, resendMail, turnReplyText } from '../email/outbound'
 import type { Outgoing, SendMail } from '../email/outbound'
 import { subjectOf } from '../github'
 import type { HoldDecision } from '../types'
@@ -31,8 +31,9 @@ export interface EmailDeps {
   notify: Notify | null
 }
 
-/** How this deployment sends email replies: Resend, or in local development the Worker's log. */
+/** How this deployment sends email replies: Cloudflare, Resend, or in local development the Worker's log. */
 export function mailFor(env: Env, config: MisConfig): SendMail | null {
+  if (env.EMAIL) return cloudflareMail(env.EMAIL)
   if (env.RESEND_API_KEY) return resendMail(env.RESEND_API_KEY)
   if (env.DEV_MAIL === 'console' && (!config.url || isLoopback(new URL(config.url)))) return consoleMail
   return null
@@ -277,7 +278,7 @@ export async function replyToTurn(env: Env, config: MisConfig, sessionId: string
   const session = await db.sessionById(sessionId)
   const site = session && config.sites[session.site]
   if (!session || !site?.email) return
-  if (!send) throw new Error('this deployment has no way to send email (`RESEND_API_KEY`)')
+  if (!send) throw new Error('this deployment has no way to send email (an `EMAIL` binding, or `RESEND_API_KEY`)')
   if (await db.emailReplied(sessionId, turn)) return
   const [blocks, proposal, refs] = await Promise.all([
     db.journal(sessionId).then(j => j.filter(b => b.turn === turn)),
@@ -299,8 +300,8 @@ export async function replyToTurn(env: Env, config: MisConfig, sessionId: string
     inReplyTo: refs.at(-1) ?? null,
     references: refs,
   }
-  await send(m)
-  await db.addEmailMessage({ messageId: m.messageId, sessionId, direction: 'out', turn })
+  const messageId = await send(m)
+  await db.addEmailMessage({ messageId, sessionId, direction: 'out', turn })
   // So whoever reads the session sees what the member was sent.
   await db.appendBlocks(sessionId, turn, await db.nextSeq(sessionId, turn), [
     { kind: 'status', body: { text: `Emailed this turn's reply to ${thread.member}.`, status: 'done' } },

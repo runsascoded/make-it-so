@@ -1,8 +1,9 @@
-// The Embankment Preservation Coalition's deployment: embankment.org, make-it-so's reference site. For now it runs
-// only in local development (`MIS_CONFIG=deployments/epc/make-it-so.jsonc pnpm dev`, with `dev/wrangler.jsonc`); its
-// own `wrangler.jsonc` comes with `mis up` (slice 7).
+// The Embankment Preservation Coalition's deployment: embankment.org, make-it-so's reference site. Deployed
+// with the `wrangler.jsonc` beside it (`scripts/deploy epc`); locally, `MIS_CONFIG=deployments/epc/make-it-so.jsonc
+// pnpm dev` runs it on the dev deployment's Worker config.
 {
   "org": "Embankment Preservation Coalition",
+  "url": "https://mis.embankment.org",
   "admins": ["ryan@embankment.org"],
   "sites": {
     "www": {
@@ -25,6 +26,7 @@
       "previewHost": "epc-www-preview.ryan-b49.workers.dev",
       "prompt": "You edit the Embankment Preservation Coalition's website, embankment.org, for its board and volunteers. Page text lives in pages/*.tsx, shared pieces in components/ (components/theme.tsx has the reusable sections), images in public/images/. Follow the repository's CLAUDE.md for images and section anchors. Change content, components, styles and images only. Keep the site's voice: plain, warm and factual. Ask before restructuring a page or removing content, and hand anything else (signups, server code, deploys) to a developer.",
       "limits": { "proposalsPerDay": 10, "usdPerDay": 10 },
+      "email": { "address": "www@mis.embankment.org" },
     },
   },
 }
