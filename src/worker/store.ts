@@ -35,6 +35,7 @@ interface SessionRow {
   attention_message: string | null
   visibility: Session['visibility']
   base_sha: string | null
+  active_turn: number | null
 }
 
 interface BlockRow {
@@ -75,6 +76,7 @@ const session = (r: SessionRow): Session => ({
   attentionMessage: r.attention_message,
   visibility: r.visibility,
   baseSha: r.base_sha,
+  activeTurn: r.active_turn,
 })
 
 const block = (r: BlockRow): Block => ({
@@ -261,6 +263,7 @@ export function store(db: D1Database, ids: () => string = newId) {
         attentionMessage: null,
         visibility: 'draft',
         baseSha: null,
+        activeTurn: null,
       }
       stmts.push(
         db
@@ -400,7 +403,7 @@ export function store(db: D1Database, ids: () => string = newId) {
 
     /**
      * Start the agent on a turn: in one transaction, mark it started (a status block after its messages) and read
-     * the messages, as content for the agent. Null while the turn has no messages. Claiming a claimed turn changes
+     * the messages, as content for the agent; it's then the session's active turn. Null while the turn has no messages. Claiming a claimed turn changes
      * nothing and returns the same messages, so a retried step is safe.
      */
     async claimTurn(sessionId: string, turn: number): Promise<{ content: unknown[]; attachments: Attachment[]; nextSeq: number } | null> {
@@ -414,6 +417,9 @@ export function store(db: D1Database, ids: () => string = newId) {
           )
           .bind(sessionId, turn, JSON.stringify({ text: 'The agent is working on it.', status: 'working' }), now()),
         db.prepare('SELECT seq, kind, body FROM journal WHERE session_id = ? AND turn = ? ORDER BY seq').bind(sessionId, turn),
+        db
+          .prepare("UPDATE sessions SET active_turn = ?2 WHERE id = ?1 AND EXISTS (SELECT 1 FROM journal WHERE session_id = ?1 AND turn = ?2 AND kind <> 'user')")
+          .bind(sessionId, turn),
       ])
       const rows = all.results
       const started = rows.findIndex(r => r.kind !== 'user')
@@ -428,19 +434,29 @@ export function store(db: D1Database, ids: () => string = newId) {
 
     async updateSession(
       sessionId: string,
-      patch: { lifecycle?: Lifecycle; baseSha?: string; attention?: Session['attention']; attentionMessage?: string | null },
+      patch: { lifecycle?: Lifecycle; baseSha?: string; attention?: Session['attention']; attentionMessage?: string | null; activeTurn?: null },
     ) {
       const cols: Record<string, unknown> = {
         lifecycle: patch.lifecycle,
         base_sha: patch.baseSha,
         attention: patch.attention,
         attention_message: patch.attentionMessage,
+        active_turn: patch.activeTurn,
       }
       const set = Object.entries(cols).filter(([, v]) => v !== undefined)
       await db
         .prepare(`UPDATE sessions SET ${[...set.map(([k]) => `${k} = ?`), 'updated_at = ?'].join(', ')} WHERE id = ?`)
         .bind(...set.map(([, v]) => v), now(), sessionId)
         .run()
+    },
+
+    /** Say the agent is being stopped, if `turn` is the one it's on; otherwise false, changing nothing. */
+    async markStopping(sessionId: string, turn: number): Promise<boolean> {
+      const r = await db
+        .prepare("UPDATE sessions SET attention_message = 'Stopping the agent', updated_at = ? WHERE id = ? AND active_turn = ?")
+        .bind(now(), sessionId, turn)
+        .run()
+      return r.meta.changes > 0
     },
 
     async addEvent(proposalId: string, sessionId: string | null, actor: string | null, kind: string, detail: unknown) {

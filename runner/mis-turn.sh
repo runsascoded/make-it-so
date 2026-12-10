@@ -20,6 +20,8 @@ esac
 
 mis=$HOME/.mis
 cd "$HOME/site" || exit 2
+# Outlive `mis-stop`'s signal, to write the exit status. (A handler, unlike ignoring it, isn't inherited by claude.)
+trap : TERM
 # $continuity is two words on purpose.
 # shellcheck disable=SC2086
 claude --print --verbose \

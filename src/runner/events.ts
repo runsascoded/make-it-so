@@ -13,7 +13,8 @@ export type BlockBody =
   | { text: string }
   | { text: string; tool: string; id: string }
   | { text: string; result: string; isError: boolean }
-  | { text: string; status: 'working' | 'done' | 'error'; numTurns?: number; durationMs?: number }
+  /** `numTurns` and `durationMs`: an agent's run ended. `stopped`: the turn was stopped (`stoppedDraft`). */
+  | { text: string; status: 'working' | 'done' | 'error'; numTurns?: number; durationMs?: number; stopped?: true }
 
 export interface Draft {
   kind: Block['kind']

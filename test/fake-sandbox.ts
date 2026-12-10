@@ -1,5 +1,6 @@
 // A scripted sandbox, for the runner's steps (`test/runner.test.ts`) and whole sessions (`test/session.test.ts`).
 import type { Outgoing } from '../src/email/outbound'
+import { MIS_DIR } from '../src/runner/core'
 import type { ExecResult, RunOptions, Sandbox } from '../src/runner/sandbox'
 
 export const enc = (s: string) => new TextEncoder().encode(s)
@@ -14,8 +15,8 @@ export interface Call {
 }
 
 /**
- * A container that keeps files in memory for `cat`, `head`, `tail`, `rm -f` and the runner's file writes, answers other commands
- * from `script` by their joined argv, and refuses anything unscripted. `onSpawn` plays a detached process, such as
+ * A container that keeps files in memory for `cat`, `head`, `tail`, `test -f`, `rm -f` and the runner's file writes,
+ * ends a run on `mis-stop`, answers other commands from `script` by their joined argv, and refuses anything unscripted. `onSpawn` plays a detached process, such as
  * an agent turn writing its output.
  */
 export class FakeSandbox implements Sandbox {
@@ -38,6 +39,13 @@ export class FakeSandbox implements Sandbox {
     if (cmd === 'head' && a1 === '-c' && argv.length === 4) {
       const f = this.files.get(a3)
       return f ? ok(f.subarray(0, Number(a2))) : fail(1, `head: cannot open '${a3}'`)
+    }
+    if (cmd === 'test' && a1 === '-f' && argv.length === 3) return this.files.has(a2) ? ok() : fail(1, '')
+    if (cmd === 'mis-stop' && argv.length === 2) {
+      // As Claude Code exits on the script's signal; a run that had ended is left as it is.
+      const exit = `${MIS_DIR}/${a1}.exit`
+      if (!this.files.has(exit)) this.files.set(exit, enc('143\n'))
+      return ok()
     }
     if (cmd === 'rm' && a1 === '-f' && argv.length === 3) {
       this.files.delete(a2)

@@ -23,8 +23,9 @@ RUN git config --system core.excludesFile /etc/mis/gitignore
 COPY entrypoint.sh /usr/local/bin/mis-entrypoint
 COPY mis-turn.sh /usr/local/bin/mis-turn
 COPY mis-check.sh /usr/local/bin/mis-check
+COPY mis-stop.sh /usr/local/bin/mis-stop
 COPY uv.sh /usr/local/bin/uv
-RUN chmod 755 /usr/local/bin/mis-entrypoint /usr/local/bin/mis-turn /usr/local/bin/mis-check /usr/local/bin/uv
+RUN chmod 755 /usr/local/bin/mis-entrypoint /usr/local/bin/mis-turn /usr/local/bin/mis-check /usr/local/bin/mis-stop /usr/local/bin/uv
 
 WORKDIR /home/agent
 ENTRYPOINT ["/usr/local/bin/mis-entrypoint"]

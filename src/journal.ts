@@ -11,7 +11,7 @@ export interface Steps {
   steps: Block[]
   /** Tool calls among the steps. */
   actions: number
-  /** Whether the turn is over: the session isn't still working on it. */
+  /** Whether the turn is over: the agent isn't still on it. */
   ended: boolean
   durationMs: number | null
 }
@@ -23,21 +23,31 @@ const statusOf = (b: Block) => (b.kind === 'status' ? bodyOf(b).status : undefin
 /** The status that ends an agent's turn (`src/runner/events.ts`) carries the run's turn count and duration. */
 const isTurnEnd = (b: Block) => b.kind === 'status' && ('numTurns' in bodyOf(b) || 'durationMs' in bodyOf(b))
 
-/** `working`: the session is working on its latest turn (`running`, with attention `ok`). */
-export function journalItems(journal: Block[], working: boolean): Item[] {
+/**
+ * The agent's answer in a turn that's over: its last message. In a stopped turn that may be a note it was working
+ * from, so only one from a run it finished counts (before a check, or a fix, was stopped).
+ */
+export function answerOf(blocks: Block[]): Block | undefined {
+  const end = wasStopped(blocks) ? blocks.findLastIndex(isTurnEnd) : blocks.length
+  return blocks.slice(0, Math.max(end, 0)).findLast(b => b.kind === 'agent')
+}
+
+export const wasStopped = (blocks: Block[]) => blocks.some(b => b.kind === 'status' && 'stopped' in bodyOf(b))
+
+/** `activeTurn`: the turn the agent is on, if any (`Session.activeTurn`). */
+export function journalItems(journal: Block[], activeTurn: number | null): Item[] {
   const items: Item[] = []
-  const latest = journal.at(-1)?.turn
   for (let i = 0; i < journal.length; ) {
     let j = i
     while (j < journal.length && journal[j].turn === journal[i].turn) j++
-    items.push(...turnItems(journal.slice(i, j), !(working && journal[i].turn === latest)))
+    items.push(...turnItems(journal.slice(i, j), journal[i].turn !== activeTurn))
     i = j
   }
   return items
 }
 
 function turnItems(blocks: Block[], ended: boolean): Item[] {
-  const answer = ended ? blocks.findLast(b => b.kind === 'agent') : undefined
+  const answer = ended ? answerOf(blocks) : undefined
   const isStep = (b: Block) =>
     b.kind === 'tool' ||
     (b.kind === 'agent' && b !== answer) ||

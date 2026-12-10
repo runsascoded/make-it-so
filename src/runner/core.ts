@@ -101,19 +101,33 @@ export async function writeConversation(sb: Sandbox, claudeSession: string, gzip
   await must(sb, 'restoring the conversation', ['sh', '-c', 'mkdir -p "$(dirname "$1")" && cat > "$1"', 'sh', conversationFile(claudeSession)], { stdin: data })
 }
 
+/** Whether Claude Code has saved the conversation: without one, as when it's stopped while starting, `--resume` fails. */
+export async function hasConversation(sb: Sandbox, claudeSession: string): Promise<boolean> {
+  return (await sb.run(['test', '-f', conversationFile(claudeSession)])).code === 0
+}
+
 /** What the agent gets first after a restart that kept its conversation: the sandbox's other files are new. */
 export function resumeNote(branch: string): string {
   return `make-it-so restarted your sandbox, which had stopped. You have this conversation, and the checkout (${branch}) has your changes, but other files from earlier turns, such as the member's earlier uploads, are gone. The member's new message follows.`
 }
 
-/** What the agent gets first after a restart, since the new Claude Code process has none of the session's history. */
-export function restartNote(branch: string, earlier: string[]): string {
+/**
+ * What an agent without the session's history gets first: a new Claude Code conversation, after a restart that couldn't
+ * keep the last one, or (`restarted` false) a stop before Claude Code had saved one.
+ */
+export function restartNote(branch: string, earlier: string[], restarted = true): string {
   const list = earlier.map(r => `- ${r.replace(/\s+/g, ' ').slice(0, 500)}`).join('\n')
   return [
-    `make-it-so restarted your sandbox, so you don't have this session's earlier conversation. The checkout (${branch}) has the changes from it.`,
+    `${restarted ? 'make-it-so restarted your sandbox, so you' : 'You'} don't have this session's earlier conversation. The checkout (${branch}) has the changes from it.`,
     ...(earlier.length ? [`The member's earlier requests, oldest first:\n${list}`] : []),
     'Their new message follows.',
   ].join('\n\n')
+}
+
+/** What the agent gets first in the turn after one that was stopped: its conversation may not show the stop, or the request. */
+export function stopNote(request: string): string {
+  const quoted = request.trim().slice(0, 1_000).split('\n').map(l => `> ${l}`.trimEnd()).join('\n')
+  return `The member, or an admin, stopped your previous turn before it finished. Any changes it had made are still in the checkout, and weren't proposed: they will be with this turn's, unless you undo them. Its request was:\n\n${quoted}`
 }
 
 export interface UploadFile {
@@ -192,6 +206,11 @@ export async function startTurn(
   await writeFile(sb, `${MIS_DIR}/system.md`, systemPrompt(o.site))
   await writeFile(sb, turnFile(o.run, 'in'), turnInput(o.content))
   await sb.spawn(['mis-turn', o.run, o.site.model, o.claudeSession, o.resume ? 'resume' : 'new'])
+}
+
+/** Stop a running agent or check (`mis-stop`): once this returns it has exited, and nothing it started is left running. */
+export async function stopRun(sb: Sandbox, name: `turn-${string}` | `check-${string}`) {
+  await must(sb, 'stopping the agent', ['mis-stop', name])
 }
 
 export interface Polled {
@@ -279,6 +298,21 @@ export function judgedDraft(j: Judged, unchanged = false): Draft {
     body: { text: `Changed files:\n${j.entries.map(e => `- ${e.path} (${verb[e.status] ?? e.status})`).join('\n')}`, status: 'done' },
   }
 }
+
+/** The journal's note that a turn was stopped, by whom, and where that leaves its changes. */
+export const stoppedDraft = (by: string, left: 'unstarted' | 'unchanged' | 'kept' | 'refused'): Draft => ({
+  kind: 'status',
+  body: {
+    text: {
+      unstarted: `Stopped by ${by} before the agent started.`,
+      unchanged: `Stopped by ${by}.`,
+      kept: `Stopped by ${by}. The changes so far are kept but not proposed: the next message can continue from them, or have the agent undo them.`,
+      refused: `Stopped by ${by}. The agent's unfinished changes aren't proposed: the next message can continue from them, or have the agent undo them.`,
+    }[left],
+    status: 'done',
+    stopped: true,
+  },
+})
 
 export interface Check {
   /** What it checks, in members' words: "build" or "tests". */

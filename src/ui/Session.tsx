@@ -7,7 +7,7 @@ import type { Steps } from '../journal'
 import { linkParts } from '../links'
 import type { Block, EmailThread, ProposalEvent, Session } from '../types'
 import type { Attachment } from '../uploads'
-import { ApiError, useDecideHold, useRunSession, useSendMessage, useSession } from './api'
+import { ApiError, useDecideHold, useRunSession, useSendMessage, useSession, useStopTurn } from './api'
 import { AttachButton, AttachmentList, PendingAttachments, useAttachments } from './Attach'
 import { NotFound } from './App'
 import { eventDetail } from './format'
@@ -22,6 +22,7 @@ const EVENT_LABEL: Record<string, string> = {
   patch: 'Changes collected',
   commit: 'Committed',
   pr: 'Pull request opened',
+  stopped: 'Agent stopped',
   held: 'Email held for an admin',
   accepted: 'Emailed request accepted',
   rejected: 'Emailed request rejected',
@@ -182,6 +183,23 @@ function Controls({ site, session, journal }: { site: string; session: Session; 
   )
 }
 
+/** Stops the turn the agent is on, for whoever started the session, or an admin. */
+function StopControl({ site, id, turn }: { site: string; id: string; turn: number }) {
+  const stop = useStopTurn(site, id)
+  // Until the page sees the turn end: a later turn's button is live again.
+  const asked = stop.variables === turn && !stop.isError
+  return (
+    <div className="row wrap">
+      <Tip content="End this turn now. The changes so far are kept but not proposed, and a message sent meanwhile starts the next turn.">
+        <button type="button" className="button" disabled={asked} onClick={() => stop.mutate(turn)}>
+          {asked ? 'Stopping…' : 'Stop the agent'}
+        </button>
+      </Tip>
+      {stop.error && <span className="error">{stop.error.message}</span>}
+    </div>
+  )
+}
+
 /** Held email, for an admin to decide on: nothing has run, and its sender hasn't been answered. */
 function HeldControls({ site, session, email }: { site: string; session: Session; email: EmailThread }) {
   const decide = useDecideHold(site, session.id)
@@ -255,7 +273,7 @@ export function SessionPage({ site, id, me, admin }: { site: string; id: string;
         <p className="muted">No messages yet.</p>
       ) : (
         <ol className="journal">
-          {journalItems(journal, session.lifecycle === 'running' && session.attention === 'ok').map(it =>
+          {journalItems(journal, session.activeTurn).map(it =>
             'block' in it ? (
               <JournalBlock key={`${it.block.turn}.${it.block.seq}`} site={site} b={it.block} />
             ) : (
@@ -273,6 +291,7 @@ export function SessionPage({ site, id, me, admin }: { site: string; id: string;
       {session.attentionMessage && session.lifecycle !== 'error' && (
         <p className={session.attention === 'blocked' ? 'error' : 'muted'}>{session.attentionMessage}</p>
       )}
+      {session.activeTurn !== null && (mine || admin) && <StopControl site={site} id={session.id} turn={session.activeTurn} />}
       {email?.status === 'held' && admin && <HeldControls site={site} session={session} email={email} />}
       {mine && !FINISHED.includes(session.lifecycle) && (!email || email.status === 'open') && <Controls site={site} session={session} journal={journal} />}
 

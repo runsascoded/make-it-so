@@ -41,7 +41,7 @@ describe('journalItems', () => {
       block(2, 'tool', { text: 'Bash grep href components/news.tsx', tool: 'Bash', id: 't3' }),
       block(2, 'agent', { text: 'The news file uses plain links.' }),
     ]
-    expect(shape(journalItems(journal, true))).toEqual([
+    expect(shape(journalItems(journal, 2))).toEqual([
       'user: Link the library',
       {
         actions: 2,
@@ -80,7 +80,7 @@ describe('journalItems', () => {
       block(1, 'status', { text: 'The agent stopped with an error (error_max_turns)', status: 'error', numTurns: 30 }),
       block(2, 'user', { text: 'Try again' }),
     ]
-    expect(shape(journalItems(journal, false))).toEqual([
+    expect(shape(journalItems(journal, null))).toEqual([
       'user: Fix the footer',
       { actions: 0, ended: true, durationMs: null, steps: ['status: The agent is working on it.'] },
       'agent: Looking at the footer.',
@@ -118,7 +118,7 @@ describe('journalItems', () => {
       'tool: Bash pnpm og:sections',
     ]
     // Checking the fix: still working, so no answer yet, though the agent's runs have each finished.
-    expect(shape(journalItems(journal, true))).toEqual([
+    expect(shape(journalItems(journal, 1))).toEqual([
       'user: Add the cleanup to the events page',
       {
         actions: 3,
@@ -129,12 +129,57 @@ describe('journalItems', () => {
       'status: Changed files:\n- pages/2026-events.tsx (changed)',
     ])
     const done = [...journal, block(1, 'status', { text: 'Checked: the site builds and its tests pass.', status: 'done' })]
-    expect(shape(journalItems(done, false))).toEqual([
+    expect(shape(journalItems(done, null))).toEqual([
       'user: Add the cleanup to the events page',
       { actions: 3, ended: true, durationMs: 30_000, steps: [...steps, 'status: The agent finished its turn.'] },
       'status: Changed files:\n- pages/2026-events.tsx (changed)',
       'agent: Added the cleanup, with its preview card.',
       'status: Checked: the site builds and its tests pass.',
+    ])
+  })
+
+  it('keeps the running turn open while a message waits behind it', () => {
+    seq = 0
+    const journal = [
+      block(1, 'user', { text: 'Fix the footer' }),
+      block(1, 'status', { text: 'The agent is working on it.', status: 'working' }),
+      block(1, 'agent', { text: 'Looking at the footer.' }),
+      block(2, 'user', { text: 'And the header' }),
+    ]
+    expect(shape(journalItems(journal, 1))).toEqual([
+      'user: Fix the footer',
+      { actions: 0, ended: false, durationMs: null, steps: ['status: The agent is working on it.', 'agent: Looking at the footer.'] },
+      'user: And the header',
+    ])
+  })
+
+  it("doesn't take a stopped agent's note for its answer, but keeps one from a run it had finished", () => {
+    seq = 0
+    const journal = [
+      block(1, 'user', { text: 'Fix the footer' }),
+      block(1, 'status', { text: 'The agent is working on it.', status: 'working' }),
+      block(1, 'agent', { text: 'Looking at the footer.' }),
+      block(1, 'status', { text: 'Stopped by ed@example.org.', status: 'done', stopped: true }),
+      block(2, 'user', { text: 'Fix the header' }),
+      block(2, 'status', { text: 'The agent is working on it.', status: 'working' }),
+      block(2, 'agent', { text: 'Fixed the header.' }),
+      block(2, 'status', { text: 'The agent finished its turn.', status: 'done', numTurns: 2, durationMs: 9_000 }),
+      block(2, 'status', { text: 'make-it-so is checking that the site builds.', status: 'working' }),
+      block(2, 'status', { text: 'Stopped by ed@example.org.', status: 'done', stopped: true }),
+    ]
+    expect(shape(journalItems(journal, null))).toEqual([
+      'user: Fix the footer',
+      { actions: 0, ended: true, durationMs: null, steps: ['status: The agent is working on it.', 'agent: Looking at the footer.'] },
+      'status: Stopped by ed@example.org.',
+      'user: Fix the header',
+      {
+        actions: 0,
+        ended: true,
+        durationMs: 9_000,
+        steps: ['status: The agent is working on it.', 'status: The agent finished its turn.', 'status: make-it-so is checking that the site builds.'],
+      },
+      'agent: Fixed the header.',
+      'status: Stopped by ed@example.org.',
     ])
   })
 })

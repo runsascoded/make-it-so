@@ -71,7 +71,7 @@ async function route(req: Request, env: Env, config: MisConfig, gate: Gate, url:
     return uploads(req, env, s, member, up[2] ? decodeURIComponent(up[2]) : null)
   }
 
-  const m = path.match(/^\/api\/sites\/([^/]+)(\/sessions(?:\/([^/]+)(\/run|\/messages|\/hold)?)?)?$/)
+  const m = path.match(/^\/api\/sites\/([^/]+)(\/sessions(?:\/([^/]+)(\/run|\/messages|\/hold|\/stop)?)?)?$/)
   const summary = m && siteSummary(config, decodeURIComponent(m[1]), member)
   if (!m || !summary) return json({ error: 'not found' }, 404)
   const site = summary.id
@@ -112,6 +112,19 @@ async function route(req: Request, env: Env, config: MisConfig, gate: Gate, url:
     const r = await decideHold(env, emailDeps(env, config).run, { site, sessionId: decodeURIComponent(m[3]), decision, admin: member.email })
     if (!r.ok) return json({ error: r.error }, r.status)
     return json({ thread: await db.emailThread(decodeURIComponent(m[3])) })
+  }
+
+  if (m[3] && m[4] === '/stop' && method === 'POST') {
+    // For whoever started the session, and for admins, to halt anyone's that's going wrong.
+    const turn = (await jsonBody(req)).turn
+    if (!Number.isInteger(turn)) return json({ error: 'turn must be a whole number' }, 400)
+    const session = await db.getSession(decodeURIComponent(m[3]), site, viewer)
+    if (!session) return json({ error: 'not found' }, 404)
+    if (session.createdBy !== member.email && !isAdmin(member.scopes)) return json({ error: 'only the member who started a session, or an admin, can stop it' }, 403)
+    if (!env.RUNNERS) return json({ error: 'this deployment has no session runners' }, 503)
+    if (!(await env.RUNNERS.get(env.RUNNERS.idFromName(session.id)).stop(turn as number, member.email)))
+      return json({ error: "the agent isn't working on that turn" }, 409)
+    return json({ status: 'stopping' }, 202)
   }
 
   if (m[3] && m[4] && method === 'POST') {

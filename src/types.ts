@@ -32,6 +32,8 @@ export interface Session {
   attentionMessage: string | null
   visibility: 'draft' | 'org'
   baseSha: string | null
+  /** The turn its agent is on; null while it waits. A later turn's messages may be waiting behind it. */
+  activeTurn: number | null
 }
 
 export interface Block {

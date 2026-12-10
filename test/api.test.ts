@@ -280,6 +280,7 @@ describe('sites and sessions', () => {
         attentionMessage: null,
         visibility: 'draft',
         baseSha: null,
+        activeTurn: null,
       },
       proposal: {
         id: proposal.id,
@@ -328,7 +329,7 @@ describe('sites and sessions', () => {
     })
     expect(await json('/api/sites/www', { cookie: ed })).toEqual({
       status: 200,
-      body: { site: { id: 'www', name: 'www', url: 'https://www.example.org', role: 'propose' }, sessions: [session], proposals: [proposal] },
+      body: { site: { id: 'www', name: 'www', url: 'https://www.example.org', role: 'propose' }, sessions: [{ ...session, activeTurn: 1 }], proposals: [proposal] },
     })
   })
 
@@ -477,6 +478,44 @@ describe('sites and sessions', () => {
       [1, 0, 'user', { text: 'Add the March cleanup' }],
       [1, 1, 'status', { text: `The sandbox failed: ${message}`, status: 'error' }],
     ])
+  })
+})
+
+describe('stopping a turn', () => {
+  it('is for its member and admins, on the turn the agent is on', async () => {
+    await allow(ED, ['www:propose'])
+    await allow(PUB, ['www:approve'])
+    await allow(ED2, ['events:propose'])
+    const [ed, pub, ed2, admin] = [await signIn(ED), await signIn(PUB), await signIn(ED2), await signIn(ADMIN)]
+    const { body } = await json('/api/sites/www/sessions', { method: 'POST', body: { prompt: 'Add the March cleanup' }, cookie: ed })
+    const id = body.session.id
+    const url = `/api/sites/www/sessions/${id}`
+    const stop = (cookie: string, turn: unknown) => json(`${url}/stop`, { method: 'POST', body: { turn }, cookie })
+    const idle = { status: 409, body: { error: "the agent isn't working on that turn" } }
+
+    // Not started, then started but still preparing the sandbox.
+    expect(await stop(ed, 1)).toEqual(idle)
+    expect(await json(`${url}/run`, { method: 'POST', body: {}, cookie: ed })).toEqual({ status: 202, body: { status: 'started' } })
+    expect(await stop(ed, 1)).toEqual(idle)
+
+    await store(env.DB).claimTurn(id, 1)
+    const refused = { status: 403, body: { error: 'only the member who started a session, or an admin, can stop it' } }
+    const stopping = { status: 202, body: { status: 'stopping' } }
+    expect([await stop(pub, 1), await stop(ed2, 1), await stop(ed, '1'), await stop(ed, 2), await stop(ed, 1), await stop(admin, 1)]).toEqual([
+      refused,
+      { status: 404, body: { error: 'not found' } },
+      { status: 400, body: { error: 'turn must be a whole number' } },
+      idle,
+      stopping,
+      stopping,
+    ])
+    const { session } = (await json(url, { cookie: ed })).body
+    expect([session.activeTurn, session.attentionMessage]).toEqual([1, 'Stopping the agent'])
+
+    // Its first step finds no container here, so the session fails, and there's no turn left to stop.
+    await runDurableObjectAlarm(env.RUNNERS!.get(env.RUNNERS!.idFromName(id)))
+    expect((await json(url, { cookie: ed })).body.session.activeTurn).toBe(null)
+    expect(await stop(ed, 1)).toEqual(idle)
   })
 })
 

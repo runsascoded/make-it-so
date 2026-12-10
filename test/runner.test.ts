@@ -14,6 +14,7 @@ import {
   restore,
   SandboxError,
   startTurn,
+  stopNote,
   systemPrompt,
   takeSummary,
   turnInput,
@@ -98,10 +99,12 @@ describe('preparing the checkout', () => {
     ])
   })
 
-  it("tells a restarted agent what it's missing", () => {
-    expect([restartNote('mis/abc', ['Add the March\n  cleanup', 'Move it up']), restartNote('mis/abc', [])]).toEqual([
+  it("tells an agent without the session's history what it's missing, and one that was stopped where that left it", () => {
+    expect([restartNote('mis/abc', ['Add the March\n  cleanup', 'Move it up']), restartNote('mis/abc', []), restartNote('mis/abc', ['Move it up'], false), stopNote('Add this:\n\nCleanup, March 14\n')]).toEqual([
       "make-it-so restarted your sandbox, so you don't have this session's earlier conversation. The checkout (mis/abc) has the changes from it.\n\nThe member's earlier requests, oldest first:\n- Add the March cleanup\n- Move it up\n\nTheir new message follows.",
       "make-it-so restarted your sandbox, so you don't have this session's earlier conversation. The checkout (mis/abc) has the changes from it.\n\nTheir new message follows.",
+      "You don't have this session's earlier conversation. The checkout (mis/abc) has the changes from it.\n\nThe member's earlier requests, oldest first:\n- Move it up\n\nTheir new message follows.",
+      "The member, or an admin, stopped your previous turn before it finished. Any changes it had made are still in the checkout, and weren't proposed: they will be with this turn's, unless you undo them. Its request was:\n\n> Add this:\n>\n> Cleanup, March 14",
     ])
   })
 

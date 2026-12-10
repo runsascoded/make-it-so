@@ -3,12 +3,13 @@
 import { applyD1Migrations, runDurableObjectAlarm } from 'cloudflare:test'
 import { env } from 'cloudflare:workers'
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
-import { conversationFile, MIS_DIR, resumeNote, turnInput, UPLOADS_DIR } from '../src/runner/core'
+import { conversationFile, MIS_DIR, restartNote, resumeNote, stopNote, turnInput, UPLOADS_DIR } from '../src/runner/core'
 import { SITE_DIR } from '../src/runner/events'
 import { store } from '../src/worker/store'
 import { dec, enc, FakeSandbox, fakeSandboxes, ok, sentMail } from './fake-sandbox'
 
 const ED = 'ed@example.org'
+const ADMIN = 'admin@example.org'
 const BASE = 'b'.repeat(40)
 const V1 = '1'.repeat(40)
 const V2 = '2'.repeat(40)
@@ -131,6 +132,27 @@ async function setup(pullFailures = 0, site = 'www') {
   const finished = { text: 'The agent finished its turn.', status: 'done', numTurns: 2, durationMs: 9_000 }
   return { gh, db, sb, stub, init, journal, upload, session, proposal, branch, list, changed, finished, failing }
 }
+
+/**
+ * Turn 1 stays at work until it's stopped: a note and a tool call, then nothing. With `saved`, Claude Code has written
+ * its transcript by then. Later turns play out as `setup` has them.
+ */
+function keepWorking(sb: FakeSandbox, saved = true) {
+  const play = sb.onSpawn
+  sb.onSpawn = (argv, s) => {
+    if (argv[0] === 'mis-turn' && saved) s.files.set(conversationFile(argv[3]), enc('{}\n'))
+    if (argv[0] !== 'mis-turn' || argv[1] !== '1') return play(argv, s)
+    const content = [
+      { type: 'text', text: 'Looking at the page.' },
+      { type: 'tool_use', id: 't1', name: 'Bash', input: { command: 'pnpm build' } },
+    ]
+    s.files.set(`${MIS_DIR}/turn-1.out`, enc(line({ type: 'assistant', message: { content } })))
+  }
+}
+
+const working = (text = 'The agent is working on it.') => ({ text, status: 'working' })
+const stopped = (text: string) => ({ text, status: 'done', stopped: true })
+const KEPT = 'The changes so far are kept but not proposed: the next message can continue from them, or have the agent undo them.'
 
 describe('a session', () => {
   it('checks out, runs turns with attachments, and commits each to the proposal branch, opening its PR once', async () => {
@@ -574,6 +596,168 @@ describe('a session', () => {
         inReplyTo: 'm1@example.org',
         references: ['m1@example.org'],
       },
+    ])
+  })
+})
+
+describe('stopping a turn', () => {
+  it("ends the agent's work, keeps its changes unproposed, and starts on the message waiting behind it", async () => {
+    const { gh, db, sb, stub, init, journal, session, branch, list, changed } = await setup()
+    keepWorking(sb)
+    expect(await stub.run(init)).toBe('started')
+    expect(await stub.stop(1, ED)).toBe(false)
+    expect(await runDurableObjectAlarm(stub)).toBe(true)
+    await db.addMessage(session.id, ED, 'Use the smaller version')
+    // Only the turn the agent is on.
+    expect([await stub.stop(2, ADMIN), await stub.stop(1, ADMIN)]).toEqual([false, true])
+    const stopping = (await db.sessionById(session.id))!
+    expect([stopping.activeTurn, stopping.attention, stopping.attentionMessage]).toEqual([1, 'ok', 'Stopping the agent'])
+
+    // Claude Code ends with an error of its own, which says nothing the stop doesn't.
+    sb.files.set(`${MIS_DIR}/turn-1.out`, enc(dec(sb.files.get(`${MIS_DIR}/turn-1.out`)!) + line({ type: 'result', subtype: 'error_during_execution', is_error: true })))
+    expect(await runDurableObjectAlarm(stub)).toBe(true)
+    expect(sb.calls.filter(c => c.argv[0] === 'mis-stop').map(c => c.argv)).toEqual([['mis-stop', 'turn-1']])
+    expect((await journal()).slice(1)).toEqual([
+      [1, 1, 'status', working()],
+      [1, 2, 'agent', { text: 'Looking at the page.' }],
+      [1, 3, 'tool', { text: 'Bash pnpm build', tool: 'Bash', id: 't1' }],
+      [1, 4, 'status', { text: 'Changed files:\n- pages/vision.tsx (changed)', status: 'done' }],
+      [1, 5, 'status', stopped(`Stopped by ${ADMIN}. ${KEPT}`)],
+      [2, 0, 'user', { text: 'Use the smaller version' }],
+    ])
+    expect(gh).toEqual([])
+    expect((await db.sessionById(session.id))!.activeTurn).toBe(null)
+    expect(await stub.stop(1, ADMIN)).toBe(false)
+
+    // The waiting message: the same conversation, told of the stop; what's in the checkout by its end is proposed.
+    sb.script[list] = changed(V2)
+    expect(await runDurableObjectAlarm(stub)).toBe(true)
+    expect(sb.spawned).toEqual([
+      ['mis-turn', '1', 'claude-opus-5-5', sb.spawned[0][3], 'new'],
+      ['mis-turn', '2', 'claude-opus-5-5', sb.spawned[0][3], 'resume'],
+    ])
+    expect(dec(sb.files.get(`${MIS_DIR}/turn-2.in`)!)).toBe(
+      turnInput([
+        { type: 'text', text: stopNote('Add the trail photo to the vision page') },
+        { type: 'text', text: 'Use the smaller version' },
+      ]),
+    )
+    expect((await journal()).slice(-1)).toEqual([
+      [2, 5, 'status', { text: `Committed to ${branch} (${C1.slice(0, 7)}); pull request #7: https://github.com/example-org/www-dev/pull/7`, status: 'done' }],
+    ])
+    expect(gh.filter(c => c.path.endsWith('/git/blobs')).map(c => atob((c.body as { content: string }).content))).toEqual(['export const photo = "/images/trail-small.png"\n'])
+    expect((await db.events(init.proposalId)).map(e => [e.kind, e.actor, e.detail && JSON.parse(e.detail)]).slice(2, 4)).toEqual([
+      ['patch', null, { turn: 1, files: [{ path: 'pages/vision.tsx', status: 'M' }], violations: [] }],
+      ['stopped', ADMIN, { turn: 1 }],
+    ])
+
+    // The turn after that isn't told again.
+    await db.addMessage(session.id, ED, 'Thanks')
+    expect(await runDurableObjectAlarm(stub)).toBe(true)
+    expect(dec(sb.files.get(`${MIS_DIR}/turn-3.in`)!)).toBe(turnInput([{ type: 'text', text: 'Thanks' }]))
+  })
+
+  it('starts a new conversation when stopped before Claude Code saved one, telling the agent what it missed', async () => {
+    const { db, sb, stub, init, session, branch } = await setup()
+    keepWorking(sb, false)
+    expect(await stub.run(init)).toBe('started')
+    expect(await runDurableObjectAlarm(stub)).toBe(true)
+    expect(await stub.stop(1, ED)).toBe(true)
+    expect(await runDurableObjectAlarm(stub)).toBe(true)
+    await db.addMessage(session.id, ED, 'Use the smaller version')
+    expect(await runDurableObjectAlarm(stub)).toBe(true)
+    const [first, second] = sb.spawned
+    expect([second, second[3] === first[3]]).toEqual([['mis-turn', '2', 'claude-opus-5-5', second[3], 'new'], false])
+    const request = 'Add the trail photo to the vision page'
+    expect(dec(sb.files.get(`${MIS_DIR}/turn-2.in`)!)).toBe(
+      turnInput([
+        { type: 'text', text: stopNote(request) },
+        { type: 'text', text: restartNote(branch, [request], false) },
+        { type: 'text', text: 'Use the smaller version' },
+      ]),
+    )
+  })
+
+  it("ends make-it-so's checks, which run again on the kept changes at the next turn", async () => {
+    const { gh, db, sb, stub, init, journal, session, branch, finished } = await setup(0, 'checked')
+    const play = sb.onSpawn
+    sb.onSpawn = (argv, s) => {
+      if (argv[0] === 'mis-turn') s.files.set(conversationFile(argv[3]), enc('{}\n'))
+      // The first build hangs.
+      if (argv[0] !== 'mis-check' || argv[1] !== '1-0') play(argv, s)
+    }
+    expect(await stub.run(init)).toBe('started')
+    expect(await runDurableObjectAlarm(stub)).toBe(true)
+    expect(await stub.stop(1, ED)).toBe(true)
+    expect(await runDurableObjectAlarm(stub)).toBe(true)
+    expect(sb.calls.filter(c => c.argv[0] === 'mis-stop').map(c => c.argv)).toEqual([['mis-stop', 'check-1-0']])
+    const checking = working('make-it-so is checking that the site builds and its tests pass.')
+    expect((await journal()).slice(2)).toEqual([
+      [1, 2, 'agent', { text: 'Working on turn 1.' }],
+      [1, 3, 'status', finished],
+      [1, 4, 'status', { text: 'Changed files:\n- pages/vision.tsx (changed)', status: 'done' }],
+      [1, 5, 'status', checking],
+      [1, 6, 'status', stopped(`Stopped by ${ED}. ${KEPT}`)],
+    ])
+    expect(gh).toEqual([])
+    expect(await runDurableObjectAlarm(stub)).toBe(true)
+    const waiting = (await db.sessionById(session.id))!
+    expect([waiting.attention, waiting.attentionMessage]).toEqual(['attention', 'Waiting for your next message'])
+
+    await db.addMessage(session.id, ED, 'Go ahead')
+    expect(await stub.run(init)).toBe('running')
+    for (let i = 0; i < 3; i++) expect(await runDurableObjectAlarm(stub)).toBe(true)
+    expect((await journal()).slice(9).map(([, , , body]) => (body as { text: string }).text)).toEqual([
+      'Working on turn 2.',
+      'The agent finished its turn.',
+      'No files changed this turn.',
+      checking.text,
+      'Checked: the site builds and its tests pass.',
+      `Committed to ${branch} (${C1.slice(0, 7)}); pull request #7: https://github.com/example-org/www-dev/pull/7`,
+    ])
+  })
+
+  it("doesn't restart a turn cut off by its sandbox stopping, once asked to stop it", async () => {
+    const { sb, stub, init, journal } = await setup()
+    keepWorking(sb)
+    expect(await stub.run(init)).toBe('started')
+    expect(await runDurableObjectAlarm(stub)).toBe(true)
+    sb.stopped = true
+    expect(await stub.stop(1, ED)).toBe(true)
+    expect(await runDurableObjectAlarm(stub)).toBe(true)
+    expect(sb.spawned.length).toBe(1)
+    expect((await journal()).slice(4)).toEqual([[1, 4, 'status', stopped(`Stopped by ${ED} before the agent started.`)]])
+  })
+
+  it('keeps the last changes that passed when the half-done ones break a rule, without refusing them', async () => {
+    const { db, sb, stub, init, journal, session, list } = await setup()
+    keepWorking(sb)
+    sb.script[list] = ok(`:000000 100644 ${'0'.repeat(40)} ${V1} A\0notes.md\0`)
+    expect(await stub.run(init)).toBe('started')
+    expect(await runDurableObjectAlarm(stub)).toBe(true)
+    expect(await stub.stop(1, ED)).toBe(true)
+    expect(await runDurableObjectAlarm(stub)).toBe(true)
+    const left = "The agent's unfinished changes aren't proposed: the next message can continue from them, or have the agent undo them."
+    expect((await journal()).slice(4)).toEqual([[1, 4, 'status', stopped(`Stopped by ${ED}. ${left}`)]])
+    expect((await db.events(init.proposalId)).map(e => e.kind)).toEqual(['created', 'session', 'stopped'])
+    expect(await runDurableObjectAlarm(stub)).toBe(true)
+    expect((await db.sessionById(session.id))!.attention).toBe('attention')
+  })
+
+  it('tells someone who asked by email that it was stopped, not by whom, nor the note it was working from', async () => {
+    const { db, sb, stub, init, session } = await setup()
+    keepWorking(sb)
+    await db.addEmailThread({ sessionId: session.id, member: ED, subject: 'Add the trail photo' })
+    expect(await stub.run(init)).toBe('started')
+    expect(await runDurableObjectAlarm(stub)).toBe(true)
+    expect(await stub.stop(1, ADMIN)).toBe(true)
+    expect(await runDurableObjectAlarm(stub)).toBe(true)
+    expect(sentMail.map(m => m.text)).toEqual([
+      [
+        "This was stopped before it finished, so nothing from it is proposed.",
+        `The whole conversation, and every change: https://mis.example.org/s/www/sessions/${session.id}`,
+        'Reply to this email to ask for more, or to answer the agent. (make-it-so, for www)',
+      ].join('\n\n'),
     ])
   })
 })

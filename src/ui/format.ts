@@ -36,6 +36,8 @@ export function eventDetail(kind: string, detail: string): string | null {
       const files = `${d.files.length} file${d.files.length === 1 ? '' : 's'}`
       return d.violations.length ? `turn ${d.turn}, ${files}, refused` : `turn ${d.turn}, ${files}`
     }
+    case 'stopped':
+      return `turn ${(JSON.parse(detail) as { turn: number }).turn}`
     case 'held':
       return (JSON.parse(detail) as { verified: boolean }).verified ? null : "its sender's address wasn't verified"
     case 'accepted':

@@ -87,6 +87,16 @@ export function useRunSession(site: string, id: string) {
   })
 }
 
+/** Stop the agent's work on a turn. It ends within seconds; the session's next fetches show it. */
+export function useStopTurn(site: string, id: string) {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: (turn: number) => call<{ status: 'stopping' }>(`${sessionUrl(site, id)}/stop`, { method: 'POST', body: { turn } }),
+    // On a refusal too: the turn has ended, so the page is behind.
+    onSettled: () => qc.invalidateQueries({ queryKey: ['session', site, id] }),
+  })
+}
+
 /** An admin's decision on held email: run the thread, admit its sender and run it, or reject it. */
 export function useDecideHold(site: string, id: string) {
   const qc = useQueryClient()
