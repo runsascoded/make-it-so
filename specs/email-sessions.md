@@ -76,7 +76,7 @@ Using two real requests, as private fixtures (they're board members' own emails 
   - **Reject**: archived. Later replies are dropped.
   - The first decision wins; a second gets a 409. `/run` and `/messages` refuse a held or rejected session, whoever its `From:` names.
 - **Email in the journal**: each reply sent becomes a status block on its turn ("Emailed this turn's reply to …"). Members' emails are the turns' messages already.
-- **Not yet**: routing for a real address (below), Discord's webhook URL (Ryan to create), held *replies* (an unverified reply on an open thread isn't used; History notes it and the admins are pinged), pings beyond held email (a session needing its member, a PR), shrinking large photos (or R2), the rest of the acceptance run (below), and marking email sessions in the session list.
+- **Not yet**: routing for a real address (below), a first real ping (the webhook exists since 2026-12-10, posting to a private channel only Ryan sees, and its URL is in the local `dev/.dev.vars`; the devbox and any deployment need their own copy), held *replies* (an unverified reply on an open thread isn't used; History notes it and the admins are pinged), pings beyond held email (a session needing its member, a PR), shrinking large photos (or R2), the rest of the acceptance run (below), and marking email sessions in the session list.
 
 **Acceptance, first pass** (2026-12-10): the two real emails (`tmp/fixtures/`, untracked, private: never commit them) sent through the local dev server, with the `Authentication-Results` Cloudflare would probably have added. Both became held sessions with the right text. The agent hasn't worked on either. They found what synthetic mail hadn't:
 

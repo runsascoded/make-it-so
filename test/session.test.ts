@@ -626,7 +626,8 @@ describe('stopping a turn', () => {
       [2, 0, 'user', { text: 'Use the smaller version' }],
     ])
     expect(gh).toEqual([])
-    expect((await db.sessionById(session.id))!.activeTurn).toBe(null)
+    const after = (await db.sessionById(session.id))!
+    expect([after.activeTurn, after.attentionMessage]).toEqual([null, null])
     expect(await stub.stop(1, ADMIN)).toBe(false)
 
     // The waiting message: the same conversation, told of the stop; what's in the checkout by its end is proposed.

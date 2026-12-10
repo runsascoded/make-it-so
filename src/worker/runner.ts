@@ -432,7 +432,7 @@ export function runnerClass(config: MisConfig) {
       s.blocked = blocked
       await this.save(s)
       await this.ctx.storage.delete('stop')
-      await store(this.env.DB).updateSession(s.init.session, { activeTurn: null })
+      await store(this.env.DB).updateSession(s.init.session, { activeTurn: null, attentionMessage: null })
       await this.emailTurn(s, turn)
       await this.ctx.storage.setAlarm(Date.now())
     }
