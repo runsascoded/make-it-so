@@ -586,13 +586,16 @@ describe('attachments', () => {
     expect(await say({ text: 'mine?', attachments: [second.body.id] }, ed2)).toEqual({ status: 404, body: { error: 'not found' } })
   })
 
-  it('takes only images and PDFs that are what they say, and not too large', async () => {
+  it('takes only images and PDFs, as the type their bytes say, and not too large', async () => {
     await allow(ED, ['www:propose'])
     const ed = await signIn(ED)
     const types = { status: 415, body: { error: 'only JPEG, PNG, WebP or GIF images and PDFs can be attached' } }
     expect(await upload(ed, new TextEncoder().encode('<svg/>'), 'image/svg+xml')).toEqual(types)
     expect(await upload(ed, new TextEncoder().encode('<p>'), 'text/html')).toEqual(types)
-    expect(await upload(ed, JPEG, 'image/png')).toEqual({ status: 415, body: { error: "the file isn't a PNG" } })
+    expect(await upload(ed, new TextEncoder().encode('<svg/>'), 'image/png')).toEqual(types)
+    // A JPEG saved as a PNG is served and named as the JPEG it is.
+    const jpeg = await upload(ed, JPEG, 'image/png', 'markup.png')
+    expect(jpeg).toEqual({ status: 201, body: { id: jpeg.body.id, name: 'markup.jpg', type: 'image/jpeg', size: JPEG.length } })
     const big = new Uint8Array(1_900_001)
     big.set(JPEG)
     expect(await upload(ed, big, 'image/jpeg')).toEqual({ status: 413, body: { error: 'files can be at most 1.9 MB' } })

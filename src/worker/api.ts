@@ -9,7 +9,7 @@ import type { MisConfig } from '../config'
 import { subjectOf } from '../github'
 import { invalidScopes, isAdmin, roleFor } from '../scopes'
 import type { Members, Meta, SiteSummary } from '../types'
-import { hasType, MAX_ATTACHMENTS, MAX_UPLOAD_BYTES, UPLOAD_TYPES, UPLOADS_PER_DAY, uploadName } from '../uploads'
+import { MAX_ATTACHMENTS, MAX_UPLOAD_BYTES, UPLOAD_TYPES, UPLOADS_PER_DAY, uploadName, uploadType } from '../uploads'
 import { devSignInEnabled, mailer } from './auth'
 import { decideHold, emailDeps } from './email'
 import type { Gate } from './auth'
@@ -189,13 +189,14 @@ function attachmentIds(body: Record<string, unknown>): string[] {
 async function uploads(req: Request, env: Env, site: SiteSummary, member: Member, id: string | null): Promise<Response> {
   const db = store(env.DB)
   if (!id && req.method === 'POST') {
-    const type = (req.headers.get('content-type') ?? '').split(';')[0].trim().toLowerCase()
-    if (!UPLOAD_TYPES[type]) return json({ error: 'only JPEG, PNG, WebP or GIF images and PDFs can be attached' }, 415)
+    const wrongType = json({ error: 'only JPEG, PNG, WebP or GIF images and PDFs can be attached' }, 415)
+    if (!UPLOAD_TYPES[(req.headers.get('content-type') ?? '').split(';')[0].trim().toLowerCase()]) return wrongType
     const tooLarge = json({ error: `files can be at most ${(MAX_UPLOAD_BYTES / 1e6).toFixed(1)} MB` }, 413)
     if (Number(req.headers.get('content-length') ?? 0) > MAX_UPLOAD_BYTES) return tooLarge
     const data = new Uint8Array(await req.arrayBuffer())
     if (data.byteLength > MAX_UPLOAD_BYTES) return tooLarge
-    if (!hasType(data, type)) return json({ error: `the file isn't a ${UPLOAD_TYPES[type].slice(1).toUpperCase()}` }, 415)
+    const type = uploadType(data)
+    if (!type) return wrongType
     if ((await db.countUploadsSince(site.id, member.email, Math.floor(Date.now() / 1000) - DAY_S)) >= UPLOADS_PER_DAY)
       return json({ error: `at most ${UPLOADS_PER_DAY} uploads per day on this site` }, 429)
     let name = ''

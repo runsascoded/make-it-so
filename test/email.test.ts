@@ -24,6 +24,7 @@ const pass = (from: string) => {
 const PASS = pass(ED)
 const env = testEnv as unknown as Env
 const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 7])
+const JPEG = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 4, 5])
 
 interface Raw {
   from?: string
@@ -100,6 +101,40 @@ describe('parseEmail', () => {
     } satisfies Inbound)
     const flags = await parseEmail(raw({ messageId: 'm3@example.org', headers: ['Auto-Submitted: auto-replied', 'List-Id: <board.example.org>'] }))
     expect([flags.autoSubmitted, flags.listId]).toEqual([true, true])
+  })
+
+  it('takes images embedded in the new text, in its order, and leaves those of quoted history', async () => {
+    // As Gmail sends photos placed in a message: `inline` parts of a multipart/related, shown by Content-ID.
+    const image = (name: string, n: number) =>
+      [
+        `Content-Type: image/png; name="${name}"`,
+        `Content-Disposition: inline; filename="${name}"`,
+        `Content-ID: <${name}@mail>`,
+        'Content-Transfer-Encoding: base64',
+        '',
+        btoa(String.fromCharCode(...PNG, n)),
+      ].join('\r\n')
+    const message = (html: string) =>
+      enc(
+        [
+          `From: ${ED}`,
+          'Message-ID: <inline@example.org>',
+          'MIME-Version: 1.0',
+          'Content-Type: multipart/related; boundary="r"',
+          '',
+          ...[`Content-Type: text/html; charset=utf-8\r\n\r\n${html}`, image('a.png', 1), image('b.png', 2), image('old.png', 3), image('loose.png', 4)].map(x => `--r\r\n${x}`),
+          '--r--',
+          '',
+        ].join('\r\n'),
+      )
+    const img = (name: string) => `<img src="cid:${name}@mail">`
+    const taken = async (html: string) => (await parseEmail(message(html))).attachments.map(a => [a.name, a.data.at(-1)])
+    // `loose.png` isn't shown anywhere in the HTML, so nothing says it's history.
+    const expected = [['b.png', 2], ['a.png', 1], ['loose.png', 4]]
+    expect([
+      await taken(`<p>The new images</p>${img('b.png')}${img('a.png')}<div class="gmail_quote"><blockquote>${img('old.png')}</blockquote></div>`),
+      await taken(`${img('b.png')}<blockquote style="margin-left: 40px">${img('a.png')}</blockquote><blockquote type="cite">${img('old.png')}</blockquote>`),
+    ]).toEqual([expected, expected])
   })
 
   it('takes DMARC passing for the From domain from the first Authentication-Results, if Cloudflare wrote it', () => {
@@ -238,12 +273,14 @@ describe('handleEmail', () => {
     await receive({ messageId: 'b4@example.org', headers: ['List-Id: <board.example.org>'] })
     await receive({ messageId: 'b6@example.org', from: FLO, body: 'Me too.' }, `www+${id}@mis.example.org`)
     await receive({ messageId: 'b7@example.org' }, 'events@mis.example.org')
-    // A member's reply that Cloudflare couldn't verify doesn't continue the session.
+    // A member's reply that Cloudflare couldn't verify doesn't continue the session, but the admins hear of it.
     await receive({ messageId: 'b8@example.org', body: 'Make it 11.', auth: null }, `www+${id}@mis.example.org`)
     expect([runs.length, sent, pings, await userTexts(id)]).toEqual([
       1,
       [],
-      [],
+      [
+        `Unverified reply on ${TEST_CONFIG.sites.www.name}, claiming to be from \`${ED}\`, on \`Add the cleanup to the events page\`. Its text wasn't kept or passed to the agent: ${TEST_CONFIG.url}/s/www/sessions/${id}`,
+      ],
       ['Add the cleanup to the events page\n\nSaturday the 14th at 10, at the Sixth Street end.'],
     ])
   })
@@ -297,13 +334,18 @@ describe('handleEmail', () => {
         { name: 'trail.png', type: 'image/png', data: PNG },
         { name: 'notes.docx', type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', data: enc('PK') },
         { name: 'fake.jpg', type: 'image/jpeg', data: enc('not a jpeg') },
+        { name: 'markup.png', type: 'image/png', data: JPEG },
       ],
     })
     const [message] = (await store(env.DB).journal(runs[0].session)).filter(b => b.kind === 'user')
     const body = message.body as { text: string; attachments: { name: string; type: string; size: number }[] }
     expect([body.text, body.attachments.map(({ name, type, size }) => ({ name, type, size }))]).toEqual([
       "Photo for the vision page\n\nUse this one.\n\n[make-it-so couldn't take some of the attached files, so tell the member:\n- notes.docx: only JPEG, PNG, WebP or GIF images and PDFs are taken\n- fake.jpg: only JPEG, PNG, WebP or GIF images and PDFs are taken]",
-      [{ name: 'trail.png', type: 'image/png', size: PNG.length }],
+      [
+        { name: 'trail.png', type: 'image/png', size: PNG.length },
+        // A JPEG saved as a PNG is taken as the JPEG it is.
+        { name: 'markup.jpg', type: 'image/jpeg', size: JPEG.length },
+      ],
     ])
   })
 })
@@ -313,7 +355,7 @@ describe('decideHold', () => {
     decideHold(env, run, { site: 'www', sessionId, decision, admin: 'admin@example.org' })
 
   it("runs a held thread for its sender, whose verified replies on it continue it, and only once", async () => {
-    const { runs, receive, run } = handler()
+    const { runs, pings, receive, run } = handler()
     const db = store(env.DB)
     await receive({ messageId: 't1@example.org', from: 'volunteer@example.com', subject: 'Cleanup photos', body: 'Two photos from Saturday.' })
     const id = await sessionOf('t1@example.org')
@@ -332,6 +374,7 @@ describe('decideHold', () => {
       (await db.emailThread(id))!.decision,
       await userTexts(id),
       (await db.events(session.proposalId)).slice(3).map(e => [e.kind, e.actor, e.detail && JSON.parse(e.detail)]),
+      pings[1],
       (await db.emailThread(await sessionOf('t4@example.org')))!.status,
       await d1Allowlist(testEnv.AUTH_DB).lookup('volunteer@example.com'),
     ]).toEqual([
@@ -342,7 +385,12 @@ describe('decideHold', () => {
       ['ok', null],
       'thread',
       ['Cleanup photos\n\nTwo photos from Saturday.', 'Use the second.'],
-      [['accepted', 'admin@example.org', { decision: 'thread' }]],
+      // The unverified reply isn't used, and isn't lost silently.
+      [
+        ['accepted', 'admin@example.org', { decision: 'thread' }],
+        ['unverified', null, null],
+      ],
+      `Unverified reply on ${TEST_CONFIG.sites.www.name}, claiming to be from \`volunteer@example.com\`, on \`Cleanup photos\`. Its text wasn't kept or passed to the agent: ${TEST_CONFIG.url}/s/www/sessions/${id}`,
       'held',
       null,
     ])

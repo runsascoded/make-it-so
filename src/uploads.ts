@@ -52,5 +52,8 @@ const MAGIC: Record<string, (b: Uint8Array) => boolean> = {
   'application/pdf': b => new TextDecoder().decode(b.subarray(0, 5)) === '%PDF-',
 }
 
-/** Whether `data` starts as a file of `type` does: an upload is served as the type it was sent as, so it must be one. */
-export const hasType = (data: Uint8Array, type: string) => MAGIC[type]?.(data) ?? false
+/**
+ * The type `data` is, by its leading bytes; null if it isn't one uploads may have. An upload is saved and served as
+ * this, never as the type it was sent as: people do send JPEGs named `.png`.
+ */
+export const uploadType = (data: Uint8Array): string | null => Object.keys(MAGIC).find(t => MAGIC[t](data)) ?? null

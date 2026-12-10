@@ -5,7 +5,7 @@
  * Screening and quote-stripping are ported from EPC's prototype (`~/c/epc/www/functions/_lib/intake/adapters/email.ts`).
  */
 import PostalMime from 'postal-mime'
-import type { Address } from 'postal-mime'
+import type { Address, Attachment as Part } from 'postal-mime'
 
 export interface InboundFile {
   name: string
@@ -54,6 +54,20 @@ function htmlText(html: string): string {
     .trim()
 }
 
+/** Where quoted history starts in HTML, by the markers of Gmail, Apple Mail, Thunderbird and Outlook. */
+const QUOTED_HTML = /class="[^"]*\b(?:gmail_quote|moz-cite-prefix)|<blockquote[^>]*type="?cite|id="(?:divRplyFwdMsg|appendonsend)"/i
+
+/**
+ * A message's own files: those attached, and images embedded in its new text (how Gmail and phones send photos
+ * placed in a message), in the text's order. Images embedded only in the quoted history are an earlier message's.
+ */
+function ownFiles(files: Part[], html: string | undefined): Part[] {
+  const end = html?.search(QUOTED_HTML) ?? -1
+  const shown = files.map(file => ({ file, at: html && file.related && file.contentId ? html.indexOf(`cid:${bare(file.contentId)}`) : -1 }))
+  const embedded = shown.filter(s => s.at !== -1).sort((a, b) => a.at - b.at)
+  return [...embedded.filter(s => end === -1 || s.at < end), ...shown.filter(s => s.at === -1)].map(s => s.file)
+}
+
 export async function parseEmail(raw: ArrayBuffer | Uint8Array): Promise<Inbound> {
   const m = await PostalMime.parse(raw, { attachmentEncoding: 'arraybuffer' })
   const header = (key: string) => m.headers.find(h => h.key === key)?.value
@@ -69,13 +83,11 @@ export async function parseEmail(raw: ArrayBuffer | Uint8Array): Promise<Inbound
     autoSubmitted: auto !== undefined && auto.trim().toLowerCase() !== 'no',
     listId: header('list-id') !== undefined,
     dmarc: dmarcPass(header('authentication-results'), from),
-    attachments: m.attachments
-      .filter(a => a.disposition !== 'inline' || !a.related)
-      .map(a => ({
-        name: a.filename ?? 'attachment',
-        type: a.mimeType.toLowerCase(),
-        data: a.content instanceof ArrayBuffer ? new Uint8Array(a.content) : typeof a.content === 'string' ? new TextEncoder().encode(a.content) : a.content,
-      })),
+    attachments: ownFiles(m.attachments, m.html).map(a => ({
+      name: a.filename ?? 'attachment',
+      type: a.mimeType.toLowerCase(),
+      data: a.content instanceof ArrayBuffer ? new Uint8Array(a.content) : typeof a.content === 'string' ? new TextEncoder().encode(a.content) : a.content,
+    })),
   }
 }
 

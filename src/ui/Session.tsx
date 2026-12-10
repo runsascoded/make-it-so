@@ -25,6 +25,7 @@ const EVENT_LABEL: Record<string, string> = {
   held: 'Email held for an admin',
   accepted: 'Emailed request accepted',
   rejected: 'Emailed request rejected',
+  unverified: "Emailed reply not used: its sender's address wasn't verified",
 }
 
 /** The agent's messages: Markdown (GitHub's flavor, no raw HTML), its links opening in a new tab. */
