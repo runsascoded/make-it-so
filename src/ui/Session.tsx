@@ -10,6 +10,7 @@ import type { Attachment } from '../uploads'
 import { ApiError, useDecideHold, useRunSession, useSendMessage, useSession } from './api'
 import { AttachButton, AttachmentList, PendingAttachments, useAttachments } from './Attach'
 import { NotFound } from './App'
+import { eventDetail } from './format'
 import { Link, sitePath } from './router'
 import { SessionState } from './SessionState'
 import { Tip, When } from './Tip'
@@ -132,19 +133,6 @@ function StepsBlock({ site, g, costMicroUsd }: { site: string; g: Steps; costMic
   )
 }
 
-/** An event's detail line: a summary for the kinds whose detail is structured. */
-function detailOf(kind: string, detail: string): string {
-  if (kind === 'commit') {
-    const c = JSON.parse(detail) as { turn: number; sha: string }
-    return `turn ${c.turn}, ${c.sha.slice(0, 7)}`
-  }
-  if (kind === 'pr') return `#${(JSON.parse(detail) as { number: number }).number}`
-  if (kind !== 'patch') return detail
-  const d = JSON.parse(detail) as { turn: number; files: unknown[]; violations: unknown[] }
-  const files = `${d.files.length} file${d.files.length === 1 ? '' : 's'}`
-  return d.violations.length ? `turn ${d.turn}, ${files}, refused` : `turn ${d.turn}, ${files}`
-}
-
 const FINISHED: Session['lifecycle'][] = ['done', 'error', 'archived']
 
 function Controls({ site, session, journal }: { site: string; session: Session; journal: Block[] }) {
@@ -237,7 +225,7 @@ export function SessionPage({ site, id, me, admin }: { site: string; id: string;
       </p>
       <h1>{session.title ?? `Session ${session.id}`}</h1>
       <p className="muted">
-        Started by {session.createdBy} <When t={session.createdAt} /> ·{' '}
+        {!email ? 'Started by' : email.verified ? 'Emailed by' : 'Emailed by someone claiming to be'} {session.createdBy} <When t={session.createdAt} /> ·{' '}
         <SessionState s={session} />
         {session.visibility === 'draft' && <span className="chip private">private</span>}
         {usage.calls > 0 && (
@@ -289,14 +277,17 @@ export function SessionPage({ site, id, me, admin }: { site: string; id: string;
 
       <h2>History</h2>
       <ol className="events">
-        {events.map((e, i) => (
-          <li key={i}>
-            <span className="muted"><When t={e.createdAt} /></span> {EVENT_LABEL[e.kind] ?? e.kind}
-            {e.actor && <> by {e.actor}</>}
-            {e.sessionId && e.sessionId !== session.id && <> (session {e.sessionId})</>}
-            {e.detail && <>: {detailOf(e.kind, e.detail)}</>}
-          </li>
-        ))}
+        {events.map((e, i) => {
+          const detail = e.detail && eventDetail(e.kind, e.detail)
+          return (
+            <li key={i}>
+              <span className="muted"><When t={e.createdAt} /></span> {EVENT_LABEL[e.kind] ?? e.kind}
+              {e.actor && <> by {e.actor}</>}
+              {e.sessionId && e.sessionId !== session.id && <> (session {e.sessionId})</>}
+              {detail && <>: {detail}</>}
+            </li>
+          )
+        })}
       </ol>
     </section>
   )

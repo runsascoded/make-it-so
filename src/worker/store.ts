@@ -446,7 +446,7 @@ export function store(db: D1Database, ids: () => string = newId) {
     async addEvent(proposalId: string, sessionId: string | null, actor: string | null, kind: string, detail: unknown) {
       await db
         .prepare('INSERT INTO proposal_events (proposal_id, session_id, created_at, actor, kind, detail) VALUES (?, ?, ?, ?, ?, ?)')
-        .bind(proposalId, sessionId, now(), actor, kind, detail === undefined ? null : JSON.stringify(detail))
+        .bind(proposalId, sessionId, now(), actor, kind, detail == null ? null : JSON.stringify(detail))
         .run()
     },
 

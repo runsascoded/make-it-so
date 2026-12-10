@@ -511,8 +511,13 @@ describe('held email', () => {
       { status: 200, body: { thread: { ...thread, status: 'rejected', decision: 'reject' } } },
       { status: 409, body: { error: 'this email is not held: an admin has decided on it' } },
     ])
-    const after = (await json(url, { cookie: admin })).body.session
+    const { session: after, events } = (await json(url, { cookie: admin })).body
     expect([after.lifecycle, after.attentionMessage]).toEqual(['archived', `Rejected by ${ADMIN}`])
+    expect(events.map((e: { kind: string; actor: string | null; detail: string | null }) => [e.kind, e.actor, e.detail])).toEqual([
+      ['created', ED, null],
+      ['session', ED, null],
+      ['rejected', ADMIN, null],
+    ])
   })
 })
 
