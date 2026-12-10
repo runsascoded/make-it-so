@@ -16,7 +16,7 @@ export interface InboundFile {
 export interface Inbound {
   /** Without angle brackets. */
   messageId: string | null
-  /** The `From:` address, lowercase. Not identity by itself: see `dmarc`. */
+  /** The `From:` address, lowercase. Not identity by itself: see `verified`. */
   from: string
   subject: string
   text: string
@@ -25,8 +25,8 @@ export interface Inbound {
   /** `Auto-Submitted` other than `no`. */
   autoSubmitted: boolean
   listId: boolean
-  /** Whether Cloudflare's receiving MX found DMARC passing for the `From:` domain (`dmarcPass`). */
-  dmarc: boolean
+  /** Whether Cloudflare's receiving MX verified that it came from the `From:` domain (`senderVerified`). */
+  verified: boolean
   attachments: InboundFile[]
 }
 
@@ -82,7 +82,7 @@ export async function parseEmail(raw: ArrayBuffer | Uint8Array): Promise<Inbound
     references: ids(m.references),
     autoSubmitted: auto !== undefined && auto.trim().toLowerCase() !== 'no',
     listId: header('list-id') !== undefined,
-    dmarc: dmarcPass(header('authentication-results'), from),
+    verified: senderVerified(header('authentication-results'), from),
     attachments: ownFiles(m.attachments, m.html).map(a => ({
       name: a.filename ?? 'attachment',
       type: a.mimeType.toLowerCase(),
@@ -91,25 +91,41 @@ export async function parseEmail(raw: ArrayBuffer | Uint8Array): Promise<Inbound
   }
 }
 
+/** Google Workspace's signature for a domain that hasn't set up its own: its dots as dashes, then a date. */
+const GOOGLE_DEFAULT = /^([a-z0-9-]+)\.\d{8}\.gappssmtp\.com$/
+
 /**
- * Whether the first `Authentication-Results` (the one Cloudflare's MX prepends; RFC 8601) is Cloudflare's and has
- * DMARC passing for `from`'s domain. A DMARC pass means SPF or DKIM passed aligned with that domain, so it's what
- * ties the message to its `From:`. SPF alone isn't enough: it breaks on forwarding. Senders can add headers of
- * their own, so only the first counts.
+ * Whether Cloudflare verified that the message came from `from`'s domain, by the first `Authentication-Results` (the
+ * one its MX prepends; RFC 8601). Senders can add headers of their own, so only the first counts, if it's Cloudflare's.
+ *
+ * DMARC passing proves it: SPF or DKIM passed aligned with the domain. Where the domain publishes no DMARC policy
+ * (`dmarc=none`), SPF or DKIM passing for exactly that domain does. That's looser (another customer of the domain's mail
+ * provider may pass its SPF), and what it allows is asking for changes, which a publisher still approves.
+ *
+ * Google Workspace's default signature counts as the domain's when no other domain shares it: `foo.co.uk` and
+ * `foo-co.uk` are both `foo-co-uk` there, so only for a domain with one dot and no dash.
  */
-export function dmarcPass(results: string | undefined, from: string): boolean {
+export function senderVerified(results: string | undefined, from: string): boolean {
   if (!results || !from.includes('@')) return false
-  const parts = results
+  // Quoted strings go first: an envelope sender's can hold anything, this syntax included.
+  const [by, ...parts] = results
+    .replace(/"(?:[^"\\]|\\.)*"/g, '_')
     .replace(/\([^()]*\)/g, ' ')
     .split(';')
-    .map(p => p.trim())
-  if (parts[0].split(/\s+/)[0].toLowerCase() !== CLOUDFLARE_MX) return false
+    .map(p => p.trim().toLowerCase().split(/\s+/))
+  if (by[0] !== CLOUDFLARE_MX) return false
   const domain = from.split('@').pop()!
-  return parts.slice(1).some(p => {
-    const words = p.split(/\s+/)
-    if (words[0].toLowerCase() !== 'dmarc=pass') return false
-    const hf = words.find(w => w.toLowerCase().startsWith('header.from='))
-    return !hf || hf.slice('header.from='.length).toLowerCase() === domain
+  const prop = (words: string[], name: string) => words.find(w => w.startsWith(`${name}=`))?.slice(name.length + 1)
+  const dmarc = parts.filter(p => p[0].startsWith('dmarc='))
+  if (dmarc.length !== 1 || (prop(dmarc[0], 'header.from') ?? domain) !== domain) return false
+  if (dmarc[0][0] === 'dmarc=pass') return true
+  if (dmarc[0][0] !== 'dmarc=none') return false
+  const googles = /^[^.-]+\.[^.-]+$/.test(domain) ? domain.replace('.', '-') : null
+  return parts.some(p => {
+    if (p[0] === 'spf=pass') return prop(p, 'smtp.mailfrom')?.split('@').pop() === domain
+    if (p[0] !== 'dkim=pass') return false
+    const d = prop(p, 'header.d') ?? ''
+    return d === domain || (googles !== null && GOOGLE_DEFAULT.exec(d)?.[1] === googles)
   })
 }
 
@@ -142,7 +158,7 @@ const ROBOTS = /^(no-?reply|donotreply|mailer-daemon|postmaster|bounces?)(\+|@|$
 export type DropReason = 'automated' | 'empty' | 'own'
 
 /**
- * Whether a message may become a request, before asking who sent it (and whether DMARC vouches for that: the
+ * Whether a message may become a request, before asking who sent it (and whether that's verified: the
  * handler holds unverified mail for an admin). `own`: make-it-so's own addresses. Failures are dropped silently: a
  * reply to a robot starts a loop.
  */

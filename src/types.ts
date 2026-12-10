@@ -54,7 +54,7 @@ export interface EmailThread {
   subject: string
   /** `held` until an admin decides on it; `open` once its agent may run; `rejected`. */
   status: 'held' | 'open' | 'rejected'
-  /** Whether DMARC passed for the first message's `From:`. */
+  /** Whether the first message's `From:` was verified (`senderVerified` in `src/email/inbound.ts`). */
   verified: boolean
   /** An admin's decision on a held thread: run this thread, admit its sender, or reject it. */
   decision: HoldDecision | null

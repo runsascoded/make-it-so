@@ -62,8 +62,8 @@ export interface IncomingMail {
 }
 
 /**
- * A message to a site's address. A new thread from a member (one who may propose on the site, with DMARC passing
- * for their `From:`) starts a session, and its agent at once. Anyone else's new thread is held for an admin: a
+ * A message to a site's address. A new thread from a member (one who may propose on the site, with
+ * their `From:` verified) starts a session, and its agent at once. Anyone else's new thread is held for an admin: a
  * session whose agent waits, with no reply to the sender, until an admin runs it or admits the sender
  * (`decideHold`). A reply continues its session (by the plus-address it was sent to, else by `In-Reply-To` /
  * `References`), if it's from the member who started it and verified; on a held thread it joins the held request.
@@ -85,8 +85,8 @@ export async function handleEmail(mail: IncomingMail, env: Env, config: MisConfi
   const db = store(env.DB)
   if (e.messageId && (await db.hasEmailMessage(e.messageId))) return log('duplicate', { site: siteId })
   const scopes = config.admins.includes(e.from) ? ['*'] : await d1Allowlist(env.AUTH_DB).lookup(e.from)
-  // DMARC is the only proof of who sent a message, so unverified mail never runs the agent by itself, even a member's.
-  const member = e.dmarc && !!scopes && can(scopes, siteId, 'propose')
+  // Anyone can write any `From:`, so unverified mail never runs the agent by itself, even a member's.
+  const member = e.verified && !!scopes && can(scopes, siteId, 'propose')
 
   let sessionId = route.token
   if (!sessionId || !(await db.emailThread(sessionId))) sessionId = await db.sessionForMessages([...(e.inReplyTo ? [e.inReplyTo] : []), ...e.references])
@@ -98,7 +98,7 @@ export async function handleEmail(mail: IncomingMail, env: Env, config: MisConfi
     if (session.createdBy !== e.from) return log('dropped', { site: siteId, reason: 'not-the-sessions-member' })
     if (thread.status === 'rejected') return log('dropped', { site: siteId, reason: 'rejected' })
     if (thread.status === 'open') {
-      if (!e.dmarc) {
+      if (!e.verified) {
         await db.addEvent(session.proposalId, session.id, null, 'unverified', null)
         await ping(deps, unverifiedNotice(config, siteId, site, session.id, e.from, thread.subject))
         return log('dropped', { site: siteId, reason: 'unverified-reply' })
@@ -155,14 +155,14 @@ export async function handleEmail(mail: IncomingMail, env: Env, config: MisConfi
     attachments: taken,
   })
   const { session: s, proposal } = created
-  await db.addEmailThread({ sessionId: s.id, member: e.from, subject: subject || subjectOf(text), held: !member, verified: e.dmarc })
+  await db.addEmailThread({ sessionId: s.id, member: e.from, subject: subject || subjectOf(text), held: !member, verified: e.verified })
   if (e.messageId) await db.addEmailMessage({ messageId: e.messageId, sessionId: s.id, direction: 'in' })
   if (!member) {
-    const why = e.dmarc ? `${e.from} isn't a member of this site` : `Cloudflare couldn't verify that this email came from ${e.from}`
+    const why = e.verified ? `${e.from} isn't a member of this site` : `Cloudflare couldn't verify that this email came from ${e.from}`
     await db.updateSession(s.id, { attention: 'blocked', attentionMessage: `Held for an admin: ${why}` })
-    await db.addEvent(proposal.id, s.id, null, 'held', { verified: e.dmarc })
-    await ping(deps, heldNotice(config, siteId, site, s.id, e.from, e.dmarc, subject || subjectOf(text)))
-    return log('held', { site: siteId, session: s.id, verified: e.dmarc })
+    await db.addEvent(proposal.id, s.id, null, 'held', { verified: e.verified })
+    await ping(deps, heldNotice(config, siteId, site, s.id, e.from, e.verified, subject || subjectOf(text)))
+    return log('held', { site: siteId, session: s.id, verified: e.verified })
   }
   await deps.run({ session: s.id, site: siteId, member: e.from, proposalId: proposal.id, branch: proposal.branch })
   log('started', { site: siteId, session: s.id })

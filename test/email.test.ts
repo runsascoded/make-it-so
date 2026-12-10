@@ -3,7 +3,7 @@ import { d1Allowlist } from '@open-athena/auth/d1'
 import { applyD1Migrations } from 'cloudflare:test'
 import { env as testEnv } from 'cloudflare:workers'
 import { beforeAll, describe, expect, it } from 'vitest'
-import { addressed, dmarcPass, parseEmail, screen, stripQuoted } from '../src/email/inbound'
+import { addressed, parseEmail, screen, senderVerified, stripQuoted } from '../src/email/inbound'
 import type { Inbound } from '../src/email/inbound'
 import type { Outgoing } from '../src/email/outbound'
 import { decideHold, HELD_PER_DAY, handleEmail, replyToTurn } from '../src/worker/email'
@@ -96,7 +96,7 @@ describe('parseEmail', () => {
       references: ['m1@example.org', 'r1.mis@mis.example.org'],
       autoSubmitted: false,
       listId: false,
-      dmarc: true,
+      verified: true,
       attachments: [{ name: 'cleanup.png', type: 'image/png', data: PNG }],
     } satisfies Inbound)
     const flags = await parseEmail(raw({ messageId: 'm3@example.org', headers: ['Auto-Submitted: auto-replied', 'List-Id: <board.example.org>'] }))
@@ -146,8 +146,54 @@ describe('parseEmail', () => {
         'mx.cloudflare.net; spf=pass; dkim=pass; dmarc=fail header.from=example.org',
         'mx.google.com; dmarc=pass header.from=example.org',
         undefined,
-      ].map(r => dmarcPass(r, ED)),
+      ].map(r => senderVerified(r, ED)),
     ).toEqual([true, true, false, false, false, false])
+  })
+
+  it("takes SPF or DKIM passing for the From domain itself where it publishes no DMARC policy, and only there", () => {
+    const verdicts: [string, boolean][] = [
+      ['dmarc=none header.from=example.org; spf=pass smtp.mailfrom=bounce@example.org', true],
+      ['dmarc=none header.from=example.org; spf=none smtp.helo=mail.example.org; dkim=pass header.d=Example.org header.s=s1', true],
+      // Passing, but for another domain: anyone's mail does that. So does a subdomain, or the server's own name.
+      ['dmarc=none header.from=example.org; spf=pass smtp.mailfrom=x@elsewhere.org; dkim=pass header.d=elsewhere.org', false],
+      ['dmarc=none header.from=example.org; spf=pass smtp.mailfrom=x@news.example.org; dkim=pass header.d=news.example.org', false],
+      ['dmarc=none header.from=example.org; spf=pass smtp.helo=example.org', false],
+      ['dmarc=none header.from=example.org; spf=softfail smtp.mailfrom=example.org; dkim=fail header.d=example.org', false],
+      // A policy that failed, a check that didn't finish, none reported, or another domain's.
+      ['dmarc=fail header.from=example.org; spf=pass smtp.mailfrom=example.org', false],
+      ['dmarc=temperror header.from=example.org; spf=pass smtp.mailfrom=example.org', false],
+      ['spf=pass smtp.mailfrom=example.org; dkim=pass header.d=example.org', false],
+      ['dmarc=none header.from=elsewhere.org; spf=pass smtp.mailfrom=example.org', false],
+    ]
+    expect(verdicts.map(([r]) => [r, senderVerified(`mx.cloudflare.net; ${r}`, ED)])).toEqual(verdicts)
+  })
+
+  it("counts Google Workspace's default signature as the domain's only where no other domain shares it", () => {
+    const signed = (from: string, d: string) => senderVerified(`mx.cloudflare.net; dkim=pass header.d=${d}; dmarc=none header.from=${from.split('@')[1]}; spf=fail smtp.mailfrom=${from}`, from)
+    const cases: [string, string, boolean][] = [
+      ['ed@example.org', 'example-org.20260707.gappssmtp.com', true],
+      ['ed@example.org', 'example-com.20260707.gappssmtp.com', false],
+      ['ed@example.org', 'example-org.20260707.gappssmtp.com.elsewhere.org', false],
+      ['ed@example.org', 'example-org.gappssmtp.com', false],
+      // `foo.co.uk` and `foo-co.uk` both sign as `foo-co-uk`.
+      ['ed@foo.co.uk', 'foo-co-uk.20260707.gappssmtp.com', false],
+      ['ed@foo-co.uk', 'foo-co-uk.20260707.gappssmtp.com', false],
+    ]
+    expect(cases.map(([from, d]) => [from, d, signed(from, d)])).toEqual(cases)
+  })
+
+  it("isn't taken in by results written into the envelope sender, which Cloudflare's header quotes", () => {
+    const forged = '"x; dmarc=pass header.from=example.org; y"@evil.example'
+    expect(
+      [
+        `mx.cloudflare.net; spf=pass (mx.cloudflare.net: domain of ${forged} designates 192.0.2.1 as permitted sender) smtp.mailfrom=${forged}; dmarc=fail header.from=example.org`,
+        // Were the quotes dropped: two DMARC results, so neither counts.
+        'mx.cloudflare.net; spf=pass smtp.mailfrom=x; dmarc=pass header.from=example.org; y@evil.example; dmarc=fail header.from=example.org',
+        'mx.cloudflare.net; spf=pass smtp.mailfrom="a; spf=pass smtp.mailfrom=example.org; b"@evil.example; dmarc=none header.from=example.org',
+        // A quoted value that's only a signature's is no trouble.
+        'mx.cloudflare.net; dkim=pass header.d=example.org header.b="a/b+c="; dmarc=pass header.from=example.org',
+      ].map(r => senderVerified(r, ED)),
+    ).toEqual([false, false, false, true])
   })
 })
 
@@ -175,7 +221,7 @@ describe('screen', () => {
     references: [],
     autoSubmitted: false,
     listId: false,
-    dmarc: true,
+    verified: true,
     attachments: [],
     ...o,
   })
@@ -187,7 +233,7 @@ describe('screen', () => {
         e({ listId: true }),
         e({ from: 'no-reply@example.org' }),
         e({ from: SITE }),
-        e({ dmarc: false }),
+        e({ verified: false }),
         e({ text: '> quoted only' }),
         e({ text: '', attachments: [{ name: 'a.png', type: 'image/png', data: PNG }] }),
       ].map(x => screen(x, [SITE])),
