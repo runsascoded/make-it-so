@@ -6,8 +6,8 @@
 #   scripts/deploy <org> --dry-run   build everything, upload and migrate nothing
 #   scripts/deploy <org>             deploy the committed code
 #
-# Which Cloudflare login it uses is wrangler's: a profile (`wrangler auth create <org>`, then `WRANGLER_PROFILE=<org>`
-# here) or `CLOUDFLARE_API_TOKEN`. The account is the one pinned in the deployment's `wrangler.jsonc`.
+# The Cloudflare login is `scripts/wr`'s: `deployments/<org>/.envrc` (e.g. `CLOUDFLARE_API_TOKEN`), or a wrangler
+# profile named by `WRANGLER_PROFILE`. The account is the one pinned in the deployment's `wrangler.jsonc`.
 set -euo pipefail
 
 org=${1:?usage: scripts/deploy <org> [--dry-run]}
@@ -18,10 +18,7 @@ dir=deployments/$org
 config=$dir/wrangler.jsonc
 [ -f "$config" ] || { echo "no $config" >&2; exit 2; }
 grep -q '"account_id"' "$config" || { echo "$config doesn't pin account_id" >&2; exit 2; }
-# The shell's account may be another org's.
-unset CLOUDFLARE_ACCOUNT_ID
-
-wr() { pnpm -s wrangler "$@" ${WRANGLER_PROFILE:+--profile "$WRANGLER_PROFILE"}; }
+wr() { scripts/wr "$org" "$@"; }
 
 if [ -z "$dry" ]; then
   if grep -q '"00000000-' "$config"; then

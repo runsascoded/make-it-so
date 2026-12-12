@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+# Run wrangler as one org's Cloudflare login: `scripts/wr <org> <wrangler args…>`.
+#
+# The login is `deployments/<org>/.envrc` if it exists (mode 600, never committed; plain `export` lines, e.g.
+# `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID`), otherwise a wrangler profile named by `WRANGLER_PROFILE`, otherwise
+# wrangler's default login. The shell's own `CLOUDFLARE_*` are dropped first: they may be another org's.
+set -euo pipefail
+
+org=${1:?usage: scripts/wr <org> <wrangler args…>}
+shift
+cd "$(git rev-parse --show-toplevel)"
+env=deployments/$org/.envrc
+unset CLOUDFLARE_ACCOUNT_ID CLOUDFLARE_API_TOKEN CLOUDFLARE_API_KEY CLOUDFLARE_EMAIL
+if [ -f "$env" ]; then
+  if [ "$(stat -f %Lp "$env" 2>/dev/null || stat -c %a "$env")" != 600 ]; then
+    echo "$env holds a secret: chmod 600 it" >&2
+    exit 1
+  fi
+  set -a
+  # shellcheck disable=SC1090
+  . "$env"
+  set +a
+fi
+exec pnpm -s wrangler "$@" ${WRANGLER_PROFILE:+--profile "$WRANGLER_PROFILE"}

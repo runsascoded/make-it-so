@@ -52,15 +52,14 @@ Without Docker here, run it on a Linux VM that has it (e.g. an [exe.dev] VM): `s
 
 ## Deploying
 
-Each org's deployment is `deployments/<org>/`: its `make-it-so.jsonc` and a `wrangler.jsonc` pinning its Cloudflare account, which needs the Workers Paid plan for containers. The first time (`<org>` is also the name of the wrangler profile):
+Each org's deployment is `deployments/<org>/`: its `make-it-so.jsonc` and a `wrangler.jsonc` pinning its Cloudflare account, which needs the Workers Paid plan for containers. `scripts/wr <org> …` runs wrangler as that org: with the API token in `deployments/<org>/.envrc` (`export CLOUDFLARE_API_TOKEN=…`, mode 600, never committed), or else the wrangler profile named by `WRANGLER_PROFILE`. The first time:
 
 ```bash
-pnpm wrangler auth create <org>                              # sign in to the org's account
-pnpm wrangler d1 create make-it-so-auth --profile <org>      # put both databases' ids in wrangler.jsonc
-pnpm wrangler d1 create make-it-so --profile <org>
-pnpm wrangler email sending enable <mail domain> --profile <org>
-WRANGLER_PROFILE=<org> scripts/deploy <org>
-pnpm wrangler secret put SESSION_SECRET -c deployments/<org>/wrangler.jsonc --profile <org>   # and the others in src/worker/env.ts
+scripts/wr <org> d1 create make-it-so-auth          # put both databases' ids in wrangler.jsonc
+scripts/wr <org> d1 create make-it-so
+scripts/wr <org> email sending enable <mail domain>
+scripts/deploy <org>
+scripts/wr <org> secret put SESSION_SECRET -c deployments/<org>/wrangler.jsonc   # and the others in src/worker/env.ts
 ```
 
 Until `SESSION_SECRET` is set, the Worker answers everything with 503. For a site's email, add an Email Routing rule sending its exact address to the Worker, and turn on subaddressing in Email Routing's settings, since replies go to `<address>+<session>@…`.
