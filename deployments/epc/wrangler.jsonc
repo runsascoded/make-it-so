@@ -25,13 +25,13 @@
       // @open-athena/auth: sessions, the allowlist, pending email codes, the access log
       "binding": "AUTH_DB",
       "database_name": "make-it-so-auth",
-      "database_id": "00000000-0000-4000-8000-000000000001",
+      "database_id": "c29a970f-9e92-438b-bba4-26f4ba60f54a",
       "migrations_dir": "../../node_modules/@open-athena/auth/migrations",
     },
     {
       "binding": "DB",
       "database_name": "make-it-so",
-      "database_id": "00000000-0000-4000-8000-000000000002",
+      "database_id": "4403eed0-a398-47c0-a9f6-cfaf077f86b8",
       "migrations_dir": "../../migrations",
     },
   ],
