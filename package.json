@@ -19,7 +19,7 @@
   "packageManager": "pnpm@10.18.1",
   "dependencies": {
     "@floating-ui/react": "^0.27.20",
-    "@open-athena/auth": "github:Open-Athena/auth#6cf68642edab79959cf8a13fdfdbb59cc9eec674",
+    "@open-athena/auth": "github:Open-Athena/auth#4309b306aa8f232dc65a61edb05369b00acc6379",
     "@tanstack/react-query": "^5.108.5",
     "jsonc-parser": "^3.3.1",
     "postal-mime": "^4.2.1",

@@ -18,11 +18,17 @@ import { ADMIN_SCOPE } from '../scopes'
 import type { Env } from './env'
 import { NO_STORE, json } from './http'
 
+/**
+ * The only gate. It holds the email sign-ins (`pending_auth`) that sessions minted by a link or code name: each request
+ * re-reads its sign-in, so revoking one (signing out, or an admin's `POST /api/auth/signins/<id>/revoke`) ends that
+ * session alone. Sessions from the login host, or from before revocable sign-ins, name none and can't be revoked so.
+ */
 export function gateFor(config: MisConfig, env: Env) {
   return createGate({
     store: d1GrantStore(env.AUTH_DB),
     audit: d1AuditSink(env.AUTH_DB),
     profiles: d1ProfileStore(env.AUTH_DB),
+    emailSignIns: d1PendingAuthStore(env.AUTH_DB),
     secret: env.SESSION_SECRET,
     adminEmails: config.admins,
     policy: allowlistPolicy(d1Allowlist(env.AUTH_DB)),
@@ -89,7 +95,6 @@ export async function authRoute(req: Request, env: Env, config: MisConfig, gate:
     if (!m) return json({ error: 'email sign-in is not configured' }, 503)
     const handlers = emailCodeAuth({
       gate,
-      store: d1PendingAuthStore(env.AUTH_DB),
       send: m.send,
       from: m.from,
       linkFor: token => `${url.origin}${EMAIL_BASE}verify?token=${encodeURIComponent(token)}`,

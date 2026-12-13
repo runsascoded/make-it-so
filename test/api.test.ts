@@ -128,6 +128,35 @@ describe('sign-in', () => {
     })
   })
 
+  it("revokes one emailed sign-in, by an admin or by signing out, leaving the member's others", async () => {
+    await allow(ED, ['www:propose'])
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {})
+    const codeSignIn = async () => {
+      const start = await json('/api/auth/email/start', { method: 'POST', body: { email: ED } })
+      const code = String(log.mock.calls.at(-1)![0]).match(/^\s{4}(\d{6})$/m)![1]
+      const res = await call('/api/auth/email/code', { method: 'POST', body: { id: start.body.id, code } })
+      expect(res.status).toBe(200)
+      return { id: start.body.id as string, cookie: cookieOf(res) }
+    }
+    const [first, second, third] = [await codeSignIn(), await codeSignIn(), await codeSignIn()]
+    // The access log names each sign-in, for an admin to revoke (the earlier tests' are there too).
+    const logged = await env.AUTH_DB.prepare("SELECT reason FROM access_log WHERE event = 'signin' AND reason LIKE 'code:%' ORDER BY id DESC LIMIT 3").all<{ reason: string }>()
+    expect(logged.results.map(r => r.reason).reverse()).toEqual([first, second, third].map(s => `code:${s.id}`))
+
+    const sites = async (cookie: string) => (await json('/api/sites', { cookie })).body
+    const signedIn = [{ id: 'www', name: 'www', url: 'https://www.example.org', role: 'propose' }]
+    const signedOut = { error: 'sign in first' }
+    expect(await json(`/api/auth/signins/${first.id}/revoke`, { method: 'POST', cookie: await signIn(ADMIN) })).toEqual({ status: 200, body: { ok: true } })
+    expect([await sites(first.cookie), await sites(second.cookie), await sites(third.cookie)]).toEqual([signedOut, signedIn, signedIn])
+    // Signing out revokes that browser's sign-in, so a copy of its cookie stops working too.
+    expect(await json('/api/auth/logout', { method: 'POST', cookie: second.cookie })).toEqual({ status: 200, body: { ok: true } })
+    expect([await sites(second.cookie), await sites(third.cookie)]).toEqual([signedOut, signedIn])
+    const rows = await env.AUTH_DB.prepare('SELECT id, revoked_at IS NOT NULL AS revoked FROM pending_auth WHERE id IN (?, ?, ?)')
+      .bind(first.id, second.id, third.id)
+      .all<{ id: string; revoked: number }>()
+    expect(Object.fromEntries(rows.results.map(r => [r.id, r.revoked]))).toEqual({ [first.id]: 1, [second.id]: 1, [third.id]: 0 })
+  })
+
   it("sends no code to an address that isn't allowed, with the same reply", async () => {
     const log = vi.spyOn(console, 'log').mockImplementation(() => {})
     expect(await json('/api/auth/email/start', { method: 'POST', body: { email: ED } })).toEqual({
