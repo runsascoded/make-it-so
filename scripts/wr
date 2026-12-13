@@ -12,7 +12,9 @@ cd "$(git rev-parse --show-toplevel)"
 env=deployments/$org/.envrc
 unset CLOUDFLARE_ACCOUNT_ID CLOUDFLARE_API_TOKEN CLOUDFLARE_API_KEY CLOUDFLARE_EMAIL
 if [ -f "$env" ]; then
-  if [ "$(stat -f %Lp "$env" 2>/dev/null || stat -c %a "$env")" != 600 ]; then
+  # GNU stat first: BSD stat rejects `-c` without printing, but GNU `stat -f` prints the file system's details.
+  mode=$(stat -c %a "$env" 2>/dev/null) || mode=$(stat -f %Lp "$env")
+  if [ "$mode" != 600 ]; then
     echo "$env holds a secret: chmod 600 it" >&2
     exit 1
   fi
