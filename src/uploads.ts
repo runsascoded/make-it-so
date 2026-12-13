@@ -1,7 +1,7 @@
 /**
  * Files a member attaches to a request: photos and PDFs for the agent to place in the site. Uploaded one at a time
  * (`POST /api/sites/<site>/uploads`), then attached to a message by id; the runner saves them in the sandbox, in
- * `~/uploads/`, and shows the agent the images.
+ * `~/uploads/`, and shows the agent the images. The files are in R2 (`src/worker/files.ts`), their records in D1.
  */
 
 /** The types an upload may have, with the extension its saved name gets. No SVG or HTML: they can carry script. */
@@ -13,8 +13,10 @@ export const UPLOAD_TYPES: Record<string, string> = {
   'application/pdf': '.pdf',
 }
 
-/** Under D1's 2 MB row limit. The UI shrinks larger photos before uploading them. */
-export const MAX_UPLOAD_BYTES = 1_900_000
+/** Email Routing takes messages up to 25 MiB, so an emailed file is smaller still. The UI shrinks larger photos. */
+export const MAX_UPLOAD_BYTES = 25_000_000
+/** `MAX_UPLOAD_BYTES`, as members read it. */
+export const MAX_UPLOAD_SIZE = `${MAX_UPLOAD_BYTES / 1e6} MB`
 export const MAX_ATTACHMENTS = 6
 /** A member's uploads per site per day. */
 export const UPLOADS_PER_DAY = 60

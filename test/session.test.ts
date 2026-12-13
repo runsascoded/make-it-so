@@ -5,6 +5,7 @@ import { env } from 'cloudflare:workers'
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { conversationFile, MIS_DIR, restartNote, resumeNote, stopNote, turnInput, UPLOADS_DIR } from '../src/runner/core'
 import { SITE_DIR } from '../src/runner/events'
+import { saveUpload } from '../src/worker/files'
 import { store } from '../src/worker/store'
 import { dec, enc, FakeSandbox, fakeSandboxes, ok, sentMail, sentPings } from './fake-sandbox'
 
@@ -85,7 +86,7 @@ function fakeGitHub(pullFailures = 0) {
 async function setup(pullFailures = 0, site = 'www') {
   const gh = fakeGitHub(pullFailures)
   const db = store(env.DB)
-  const upload = await db.addUpload({ site: 'www', member: ED, name: 'trail.png', type: 'image/png', data: PNG })
+  const upload = await saveUpload(env, { site, member: ED, name: 'trail.png', type: 'image/png', data: PNG })
   const { session, proposal } = await db.createSession({
     site,
     viewer: { email: ED, publisher: false },

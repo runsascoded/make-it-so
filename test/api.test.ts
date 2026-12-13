@@ -647,6 +647,13 @@ describe('attachments', () => {
     const [ed, ed2, pub] = [await signIn(ED), await signIn(ED2), await signIn(PUB)]
     const up = await upload(ed, PNG, 'image/png', 'Trail photos/My Photo (1).PNG')
     expect(up).toEqual({ status: 201, body: { id: up.body.id, name: 'My-Photo-1.png', type: 'image/png', size: 11 } })
+    // The file is in R2, at the site and id; D1 has its record.
+    const object = (await env.UPLOADS.get(`www/${up.body.id}`))!
+    expect([new Uint8Array(await object.arrayBuffer()), object.httpMetadata, await store(env.DB).uploadDataInD1(up.body.id)]).toEqual([
+      PNG,
+      { contentType: 'image/png' },
+      null,
+    ])
     const get = async (cookie: string) => {
       const res = await call(`/api/sites/www/uploads/${up.body.id}`, { cookie })
       if (res.status !== 200) return res.status
@@ -698,11 +705,20 @@ describe('attachments', () => {
     // A JPEG saved as a PNG is served and named as the JPEG it is.
     const jpeg = await upload(ed, JPEG, 'image/png', 'markup.png')
     expect(jpeg).toEqual({ status: 201, body: { id: jpeg.body.id, name: 'markup.jpg', type: 'image/jpeg', size: JPEG.length } })
-    const big = new Uint8Array(1_900_001)
+    const big = new Uint8Array(25_000_001)
     big.set(JPEG)
-    expect(await upload(ed, big, 'image/jpeg')).toEqual({ status: 413, body: { error: 'files can be at most 1.9 MB' } })
+    expect(await upload(ed, big, 'image/jpeg')).toEqual({ status: 413, body: { error: 'files can be at most 25 MB' } })
     const pdf = await upload(ed, new TextEncoder().encode('%PDF-1.7\n'), 'application/pdf', 'Board minutes.pdf')
     expect(pdf).toEqual({ status: 201, body: { id: pdf.body.id, name: 'Board-minutes.pdf', type: 'application/pdf', size: 9 } })
     expect((await upload(ed, PNG, 'image/png', 'x', 'events')).status).toBe(404)
+  })
+
+  it('serves an upload from before R2 from D1', async () => {
+    await allow(ED, ['www:propose'])
+    await env.DB.prepare('INSERT INTO uploads (id, site, member, name, type, size, data, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+      .bind('before-r2', 'www', ED, 'old.png', 'image/png', PNG.length, PNG.buffer, 0)
+      .run()
+    const res = await call('/api/sites/www/uploads/before-r2', { cookie: await signIn(ED) })
+    expect([res.status, res.headers.get('content-type'), new Uint8Array(await res.arrayBuffer())]).toEqual([200, 'image/png', PNG])
   })
 })

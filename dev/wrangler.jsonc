@@ -27,6 +27,7 @@
     },
   ],
   // One Durable Object per session, each owning a sandbox container built from `runner/Dockerfile`.
+  "r2_buckets": [{ "binding": "UPLOADS", "bucket_name": "make-it-so-dev-uploads" }],
   "durable_objects": { "bindings": [{ "name": "RUNNERS", "class_name": "Runner" }] },
   "exports": { "Runner": { "type": "durable-object", "storage": "sqlite", "container": "runner" } },
   "containers": [

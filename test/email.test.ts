@@ -3,6 +3,7 @@ import { d1Allowlist } from '@open-athena/auth/d1'
 import { applyD1Migrations } from 'cloudflare:test'
 import { env as testEnv } from 'cloudflare:workers'
 import { beforeAll, describe, expect, it } from 'vitest'
+import { base64 } from '../src/base64'
 import { addressed, parseEmail, screen, senderVerified, stripQuoted } from '../src/email/inbound'
 import type { Inbound } from '../src/email/inbound'
 import type { Outgoing } from '../src/email/outbound'
@@ -61,7 +62,8 @@ function raw(o: Raw): Uint8Array {
         `Content-Disposition: attachment; filename="${f.name}"`,
         'Content-Transfer-Encoding: base64',
         '',
-        btoa(String.fromCharCode(...f.data)),
+        // In 76-character lines, as mail clients send it.
+        base64(f.data).replace(/.{76}/g, '$&\r\n'),
       ].join('\r\n'),
     ),
   ]
@@ -363,6 +365,11 @@ describe('handleEmail', () => {
 
   it("takes attached images and PDFs as the member's uploads, and tells the agent which files it couldn't take", async () => {
     const { runs, receive } = handler()
+    // Over the 1.9 MB that uploads held in D1 could be, as the board's slides were.
+    const slides = new Uint8Array(2_800_000)
+    slides.set(enc('%PDF-1.7\n'))
+    const tooLarge = new Uint8Array(25_000_001)
+    tooLarge.set(enc('%PDF-1.7\n'))
     await receive({
       messageId: 'c1@example.org',
       subject: 'Photo for the vision page',
@@ -372,18 +379,23 @@ describe('handleEmail', () => {
         { name: 'notes.docx', type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', data: enc('PK') },
         { name: 'fake.jpg', type: 'image/jpeg', data: enc('not a jpeg') },
         { name: 'markup.png', type: 'image/png', data: JPEG },
+        { name: 'Annual meeting.pdf', type: 'application/pdf', data: slides },
+        { name: 'scan.pdf', type: 'application/pdf', data: tooLarge },
       ],
     })
     const [message] = (await store(env.DB).journal(runs[0].session)).filter(b => b.kind === 'user')
-    const body = message.body as { text: string; attachments: { name: string; type: string; size: number }[] }
+    const body = message.body as { text: string; attachments: { id: string; name: string; type: string; size: number }[] }
     expect([body.text, body.attachments.map(({ name, type, size }) => ({ name, type, size }))]).toEqual([
-      "Photo for the vision page\n\nUse this one.\n\n[make-it-so couldn't take some of the attached files, so tell the member:\n- notes.docx: only JPEG, PNG, WebP or GIF images and PDFs are taken\n- fake.jpg: only JPEG, PNG, WebP or GIF images and PDFs are taken]",
+      "Photo for the vision page\n\nUse this one.\n\n[make-it-so couldn't take some of the attached files, so tell the member:\n- notes.docx: only JPEG, PNG, WebP or GIF images and PDFs are taken\n- fake.jpg: only JPEG, PNG, WebP or GIF images and PDFs are taken\n- scan.pdf: larger than 25 MB, the most taken]",
       [
         { name: 'trail.png', type: 'image/png', size: PNG.length },
         // A JPEG saved as a PNG is taken as the JPEG it is.
         { name: 'markup.jpg', type: 'image/jpeg', size: JPEG.length },
+        { name: 'Annual-meeting.pdf', type: 'application/pdf', size: slides.length },
       ],
     ])
+    const stored = await env.UPLOADS.get(`www/${body.attachments[2].id}`)
+    expect(new Uint8Array(await stored!.arrayBuffer())).toEqual(slides)
   })
 })
 

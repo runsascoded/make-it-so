@@ -5,6 +5,7 @@ import {
   conversationFile,
   judgedDraft,
   MIS_DIR,
+  MODEL_IMAGE_BYTES,
   placeUploads,
   poll,
   prepare,
@@ -147,27 +148,48 @@ describe('a turn', () => {
 
   it("saves a turn's attachments outside the checkout, and shows the agent where they are and the images", async () => {
     const dir = `${UPLOADS_DIR}/turn-3`
-    const sb = new FakeSandbox({ [`mkdir -p ${dir}`]: ok() })
+    const shrink = (name: string) => ['magick', `${dir}/${name}[0]`, '-auto-orient', '-resize', '1568x1568>', '-background', 'white', '-alpha', 'remove', '-quality', '85', 'jpeg:-'].join(' ')
+    const sb = new FakeSandbox({
+      [`mkdir -p ${dir}`]: ok(),
+      [shrink('photo.jpg')]: ok('smaller-jpeg'),
+      [shrink('anim.gif')]: fail(1, 'magick: corrupt image'),
+    })
+    const file = (name: string, type: string, data: Uint8Array) => ({ name, type, size: data.length, open: async () => new Blob([new Uint8Array(data)]).stream() })
     const png = enc('png-bytes')
+    const pdf = new Uint8Array(1_250_000)
+    const photo = new Uint8Array(MODEL_IMAGE_BYTES + 1).fill(7)
+    const gif = new Uint8Array(MODEL_IMAGE_BYTES + 1).fill(8)
     const content = await placeUploads(sb, 3, [
-      { name: 'trail.png', type: 'image/png', data: png },
-      { name: 'minutes.pdf', type: 'application/pdf', data: new Uint8Array(1_250_000) },
-      { name: 'trail.png', type: 'image/png', data: png },
+      file('trail.png', 'image/png', png),
+      file('minutes.pdf', 'application/pdf', pdf),
+      file('trail.png', 'image/png', png),
+      file('photo.jpg', 'image/jpeg', photo),
+      file('anim.gif', 'image/gif', gif),
     ])
-    expect([...sb.files.keys()]).toEqual([`${dir}/trail.png`, `${dir}/minutes.pdf`, `${dir}/trail-2.png`])
+    expect([...sb.files.entries()]).toEqual([
+      [`${dir}/trail.png`, png],
+      [`${dir}/minutes.pdf`, pdf],
+      [`${dir}/trail-2.png`, png],
+      [`${dir}/photo.jpg`, photo],
+      [`${dir}/anim.gif`, gif],
+    ])
     expect(content).toEqual([
       {
         type: 'text',
         text: [
-          'The member attached 3 files, saved here:',
+          'The member attached 5 files, saved here:',
           `- ${dir}/trail.png (image/png, 0 KB)`,
           `- ${dir}/minutes.pdf (application/pdf, 1.3 MB)`,
           `- ${dir}/trail-2.png (image/png, 0 KB)`,
+          `- ${dir}/photo.jpg (image/jpeg, 1.0 MB)`,
+          `- ${dir}/anim.gif (image/gif, 1.0 MB; it couldn't be shown to you here)`,
           "Copy what you use into the site, resized and compressed as the site's conventions say; the uploads folder isn't part of your change.",
         ].join('\n'),
       },
       { type: 'image', source: { type: 'base64', media_type: 'image/png', data: btoa('png-bytes') } },
       { type: 'image', source: { type: 'base64', media_type: 'image/png', data: btoa('png-bytes') } },
+      // Larger than the agent is shown as it is: a JPEG ImageMagick made.
+      { type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: btoa('smaller-jpeg') } },
     ])
     expect(await placeUploads(sb, 4, [])).toEqual([])
   })

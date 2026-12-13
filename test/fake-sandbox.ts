@@ -29,10 +29,11 @@ export class FakeSandbox implements Sandbox {
   constructor(public script: Record<string, ExecResult> = {}) {}
 
   async run(argv: string[], o: RunOptions = {}): Promise<ExecResult> {
-    this.calls.push({ argv, ...(o.cwd ? { cwd: o.cwd } : {}), ...(o.stdin ? { stdin: dec(o.stdin) } : {}) })
+    const stdin = o.stdin instanceof ReadableStream ? new Uint8Array(await new Response(o.stdin).arrayBuffer()) : o.stdin
+    this.calls.push({ argv, ...(o.cwd ? { cwd: o.cwd } : {}), ...(stdin ? { stdin: dec(stdin) } : {}) })
     const [cmd, a1, a2, a3, a4] = argv
     if (cmd === 'sh' && a1 === '-c' && (a2 === 'cat > "$1"' || a2 === 'mkdir -p "$(dirname "$1")" && cat > "$1"')) {
-      this.files.set(a4, o.stdin!)
+      this.files.set(a4, stdin!)
       return ok()
     }
     if (cmd === 'cat' && argv.length === 2) return this.files.has(a1) ? ok(this.files.get(a1)!) : fail(1, `cat: ${a1}: No such file`)

@@ -9,11 +9,12 @@ import type { MisConfig } from '../config'
 import { subjectOf } from '../github'
 import { invalidScopes, isAdmin, roleFor } from '../scopes'
 import type { Members, Meta, SiteSummary } from '../types'
-import { MAX_ATTACHMENTS, MAX_UPLOAD_BYTES, UPLOAD_TYPES, UPLOADS_PER_DAY, uploadName, uploadType } from '../uploads'
+import { MAX_ATTACHMENTS, MAX_UPLOAD_BYTES, MAX_UPLOAD_SIZE, UPLOAD_TYPES, UPLOADS_PER_DAY, uploadName, uploadType } from '../uploads'
 import { devSignInEnabled, mailer } from './auth'
 import { decideHold, decideReply, emailDeps } from './email'
 import type { Gate } from './auth'
 import type { Env } from './env'
+import { saveUpload, uploadBody } from './files'
 import { HttpError, json, jsonBody, optString } from './http'
 import { store } from './store'
 import type { Viewer } from './store'
@@ -218,7 +219,7 @@ async function uploads(req: Request, env: Env, site: SiteSummary, member: Member
   if (!id && req.method === 'POST') {
     const wrongType = json({ error: 'only JPEG, PNG, WebP or GIF images and PDFs can be attached' }, 415)
     if (!UPLOAD_TYPES[(req.headers.get('content-type') ?? '').split(';')[0].trim().toLowerCase()]) return wrongType
-    const tooLarge = json({ error: `files can be at most ${(MAX_UPLOAD_BYTES / 1e6).toFixed(1)} MB` }, 413)
+    const tooLarge = json({ error: `files can be at most ${MAX_UPLOAD_SIZE}` }, 413)
     if (Number(req.headers.get('content-length') ?? 0) > MAX_UPLOAD_BYTES) return tooLarge
     const data = new Uint8Array(await req.arrayBuffer())
     if (data.byteLength > MAX_UPLOAD_BYTES) return tooLarge
@@ -232,14 +233,14 @@ async function uploads(req: Request, env: Env, site: SiteSummary, member: Member
     } catch {
       // Not URI-encoded: `uploadName` falls back to "upload".
     }
-    return json(await db.addUpload({ site: site.id, member: member.email, name: uploadName(name, type), type, data }), 201)
+    return json(await saveUpload(env, { site: site.id, member: member.email, name: uploadName(name, type), type, data }), 201)
   }
   if (id && req.method === 'GET') {
     const u = await db.uploadInfo(id, site.id)
     const viewer: Viewer = { email: member.email, publisher: site.role === 'approve' }
     const visible = u && (u.member === member.email || (u.sessionId && (await db.getSession(u.sessionId, site.id, viewer))))
     if (!u || !visible) return json({ error: 'not found' }, 404)
-    return new Response(await db.uploadData(id), {
+    return new Response(await uploadBody(env, site.id, id), {
       headers: {
         'content-type': u.type,
         'content-disposition': `inline; filename="${u.name}"`,

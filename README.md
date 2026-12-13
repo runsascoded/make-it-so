@@ -52,11 +52,12 @@ Without Docker here, run it on a Linux VM that has it (e.g. an [exe.dev] VM): `s
 
 ## Deploying
 
-Each org's deployment is `deployments/<org>/`: its `make-it-so.jsonc` and a `wrangler.jsonc` pinning its Cloudflare account, which needs the Workers Paid plan for containers. `scripts/wr <org> …` runs wrangler as that org: with the API token in `deployments/<org>/.envrc` (`export CLOUDFLARE_API_TOKEN=…`, mode 600, never committed), or else the wrangler profile named by `WRANGLER_PROFILE`. An account-owned token needs Workers Scripts, D1, Containers and Cloudchamber edit and Account Settings read on the account, and Workers Routes edit and Zone read on the site's zone; without DNS edit it can't touch the zone's other records. The first time:
+Each org's deployment is `deployments/<org>/`: its `make-it-so.jsonc` and a `wrangler.jsonc` pinning its Cloudflare account, which needs the Workers Paid plan for containers. `scripts/wr <org> …` runs wrangler as that org: with the API token in `deployments/<org>/.envrc` (`export CLOUDFLARE_API_TOKEN=…`, mode 600, never committed), or else the wrangler profile named by `WRANGLER_PROFILE`. An account-owned token needs Workers Scripts, D1, Workers R2 Storage, Containers and Cloudchamber edit and Account Settings read on the account, and Workers Routes edit and Zone read on the site's zone; without DNS edit it can't touch the zone's other records. The first time:
 
 ```bash
 scripts/wr <org> d1 create make-it-so-auth          # put both databases' ids in wrangler.jsonc
 scripts/wr <org> d1 create make-it-so
+scripts/wr <org> r2 bucket create make-it-so-uploads  # members' uploaded files; D1 has their records
 scripts/wr <org> email sending enable <mail domain>   # needs Email Sending edit; otherwise onboard the domain in the dashboard
 scripts/deploy <org>
 scripts/wr <org> secret put SESSION_SECRET -c deployments/<org>/wrangler.jsonc   # and the others in src/worker/env.ts
@@ -64,6 +65,6 @@ scripts/wr <org> secret put SESSION_SECRET -c deployments/<org>/wrangler.jsonc  
 
 Until `SESSION_SECRET` is set, the Worker answers everything with 503. For a site's email, add an Email Routing rule sending its exact address to the Worker, and turn on subaddressing in Email Routing's settings, since replies go to `<address>+<session>@…`.
 
-After that, `scripts/deploy <org>` migrates, builds and uploads the committed code, and `--dry-run` only builds. Docker builds the sandbox image; without it here, use a VM's: `DOCKER_HOST=ssh://<host> scripts/deploy <org>`.
+After that, `scripts/deploy <org>` migrates, builds and uploads the committed code, and `--dry-run` only builds. A deployment from before uploads moved to R2 (migration `0007`) needs the bucket created, and its token's R2 edit, before its next deploy; its earlier uploads stay in D1, and are still served from there. Docker builds the sandbox image; without it here, use a VM's: `DOCKER_HOST=ssh://<host> scripts/deploy <org>`.
 
 [exe.dev]: https://exe.dev

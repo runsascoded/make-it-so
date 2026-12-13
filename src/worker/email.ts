@@ -11,13 +11,14 @@ import type { Outgoing, SendMail } from '../email/outbound'
 import { subjectOf } from '../github'
 import type { HoldDecision, ReplyDecision } from '../types'
 import { can, roleFor, siteScope } from '../scopes'
-import { MAX_ATTACHMENTS, MAX_UPLOAD_BYTES, UPLOADS_PER_DAY, uploadName, uploadType } from '../uploads'
+import { MAX_ATTACHMENTS, MAX_UPLOAD_BYTES, MAX_UPLOAD_SIZE, UPLOADS_PER_DAY, uploadName, uploadType } from '../uploads'
 import type { Attachment } from '../uploads'
 import { isLoopback } from './auth'
 import type { Env } from './env'
 import { notifierFor, ping, quoted, sessionUrl } from './notify'
 import type { Notify } from './notify'
 import type { RunnerInit } from './runner'
+import { saveUpload } from './files'
 import { store } from './store'
 
 const DAY_S = 86_400
@@ -109,7 +110,7 @@ export async function handleEmail(mail: IncomingMail, env: Env, config: MisConfi
   if ((holdReply || (!session && !member)) && (await db.countHeldSince(siteId, Math.floor(Date.now() / 1000) - DAY_S)) >= HELD_PER_DAY)
     return log('dropped', { site: siteId, reason: 'held-per-day' })
 
-  const { taken, notes } = await takeAttachments(db, siteId, e.from, e.attachments)
+  const { taken, notes } = await takeAttachments(env, siteId, e.from, e.attachments)
   const text = [
     verdict.text,
     ...(notes.length
@@ -266,23 +267,23 @@ export async function decideReply(
 
 /** An email's files, as the member's uploads, with the web's checks; a line for each one not taken. */
 async function takeAttachments(
-  db: ReturnType<typeof store>,
+  env: Env,
   site: string,
   member: string,
   files: { name: string; type: string; data: Uint8Array }[],
 ): Promise<{ taken: Attachment[]; notes: string[] }> {
   const taken: Attachment[] = []
   const notes: string[] = []
-  let room = UPLOADS_PER_DAY - (await db.countUploadsSince(site, member, Math.floor(Date.now() / 1000) - DAY_S))
+  let room = UPLOADS_PER_DAY - (await store(env.DB).countUploadsSince(site, member, Math.floor(Date.now() / 1000) - DAY_S))
   for (const [i, f] of files.entries()) {
     const name = f.name.replace(/[\r\n]+/g, ' ').slice(0, 120)
     const type = uploadType(f.data)
     if (i >= MAX_ATTACHMENTS) notes.push(`${name}: at most ${MAX_ATTACHMENTS} files are taken from one email`)
     else if (!type) notes.push(`${name}: only JPEG, PNG, WebP or GIF images and PDFs are taken`)
-    else if (f.data.byteLength > MAX_UPLOAD_BYTES) notes.push(`${name}: larger than ${(MAX_UPLOAD_BYTES / 1e6).toFixed(1)} MB, the most taken for now`)
+    else if (f.data.byteLength > MAX_UPLOAD_BYTES) notes.push(`${name}: larger than ${MAX_UPLOAD_SIZE}, the most taken`)
     else if (room <= 0) notes.push(`${name}: at most ${UPLOADS_PER_DAY} files a day are taken from each member`)
     else {
-      taken.push(await db.addUpload({ site, member, name: uploadName(f.name, type), type, data: f.data }))
+      taken.push(await saveUpload(env, { site, member, name: uploadName(f.name, type), type, data: f.data }))
       room -= 1
     }
   }

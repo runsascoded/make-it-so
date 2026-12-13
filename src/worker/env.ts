@@ -6,6 +6,8 @@ export interface Env {
   AUTH_DB: D1Database
   /** make-it-so's tables (`migrations/`). */
   DB: D1Database
+  /** Members' uploaded files (`files.ts`); D1 has their records. */
+  UPLOADS: R2Bucket
   /** The session Durable Objects, each owning a sandbox container (`runner.ts`). */
   RUNNERS?: DurableObjectNamespace<Runner>
   SESSION_SECRET: string

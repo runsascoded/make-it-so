@@ -149,14 +149,13 @@ export function store(db: D1Database, ids: () => string = newId) {
     attachments.map(a => db.prepare('UPDATE uploads SET session_id = ? WHERE id = ? AND session_id IS NULL').bind(sessionId, a.id))
 
   return {
-    async addUpload(u: { site: string; member: string; name: string; type: string; data: Uint8Array }): Promise<Attachment> {
-      const a: Attachment = { id: ids(), name: u.name, type: u.type, size: u.data.byteLength }
-      const bytes = u.data.buffer.slice(u.data.byteOffset, u.data.byteOffset + u.data.byteLength)
+    /** Record an upload whose file is in R2 (`files.ts`'s `saveUpload`). */
+    async addUpload(u: { id: string; site: string; member: string; name: string; type: string; size: number }): Promise<Attachment> {
       await db
-        .prepare('INSERT INTO uploads (id, site, member, name, type, size, data, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
-        .bind(a.id, u.site, u.member, a.name, a.type, a.size, bytes, now())
+        .prepare('INSERT INTO uploads (id, site, member, name, type, size, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
+        .bind(u.id, u.site, u.member, u.name, u.type, u.size, now())
         .run()
-      return a
+      return { id: u.id, name: u.name, type: u.type, size: u.size }
     },
 
     async countUploadsSince(site: string, member: string, since: number): Promise<number> {
@@ -191,11 +190,11 @@ export function store(db: D1Database, ids: () => string = newId) {
       return r ? { member: r.member, sessionId: r.session_id, name: r.name, type: r.type } : null
     },
 
-    async uploadData(id: string): Promise<Uint8Array<ArrayBuffer>> {
-      const r = await db.prepare('SELECT data FROM uploads WHERE id = ?').bind(id).first<{ data: ArrayBuffer | number[] }>()
-      if (!r) throw new Error(`no upload ${id}`)
+    /** The file of an upload from before R2 (migration 0007); null for later ones, whose files are in R2. */
+    async uploadDataInD1(id: string): Promise<Uint8Array<ArrayBuffer> | null> {
+      const r = await db.prepare('SELECT data FROM uploads WHERE id = ?').bind(id).first<{ data: ArrayBuffer | number[] | null }>()
       // D1 returns BLOBs as arrays of numbers.
-      return new Uint8Array(r.data)
+      return r?.data ? new Uint8Array(r.data) : null
     },
 
     async countProposalsSince(site: string, member: string, since: number): Promise<number> {

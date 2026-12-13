@@ -6,6 +6,7 @@ declare global {
     interface Env {
       AUTH_DB: D1Database
       DB: D1Database
+      UPLOADS: R2Bucket
       RUNNERS: DurableObjectNamespace<Runner>
       AUTH_MIGRATIONS: D1Migration[]
       MIGRATIONS: D1Migration[]

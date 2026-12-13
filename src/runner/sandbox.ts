@@ -12,7 +12,8 @@ export interface ExecResult {
 export interface RunOptions {
   cwd?: string
   env?: Record<string, string>
-  stdin?: Uint8Array
+  /** A stream is piped in as it's read, as an uploaded file is, rather than held in memory. */
+  stdin?: Uint8Array | ReadableStream<Uint8Array>
 }
 
 export interface Sandbox {
@@ -52,9 +53,12 @@ export function containerSandbox(c: Container): Sandbox {
       const p = await c.exec(argv, { ...options(o), stdin: o.stdin ? 'pipe' : undefined, stdout: 'pipe', stderr: 'pipe' })
       if (o.stdin) {
         if (!p.stdin) throw new Error(`no stdin for ${argv[0]}`)
-        const w = p.stdin.getWriter()
-        await w.write(o.stdin)
-        await w.close()
+        if (o.stdin instanceof ReadableStream) await o.stdin.pipeTo(p.stdin)
+        else {
+          const w = p.stdin.getWriter()
+          await w.write(o.stdin)
+          await w.close()
+        }
       }
       const out = await p.output()
       return { code: out.exitCode, stdout: new Uint8Array(out.stdout), stderr: new TextDecoder().decode(out.stderr) }

@@ -35,7 +35,7 @@ async function must(sb: Sandbox, what: string, argv: string[], o: Parameters<San
   return r
 }
 
-async function writeFile(sb: Sandbox, path: string, content: string | Uint8Array) {
+async function writeFile(sb: Sandbox, path: string, content: string | Uint8Array | ReadableStream<Uint8Array>) {
   const bytes = typeof content === 'string' ? new TextEncoder().encode(content) : content
   await must(sb, `writing ${path}`, ['sh', '-c', 'cat > "$1"', 'sh', path], { stdin: bytes })
 }
@@ -133,14 +133,31 @@ export function stopNote(request: string): string {
 export interface UploadFile {
   name: string
   type: string
-  data: Uint8Array
+  size: number
+  /** The file, read once. */
+  open(): Promise<ReadableStream<Uint8Array>>
+}
+
+/**
+ * Larger images reach the agent as a smaller JPEG: Claude takes images up to 5 MB, scales them to a 1568-pixel long
+ * edge anyway, and each one stays inline in the conversation, which a restart keeps only up to `CONVERSATION_MAX`.
+ */
+export const MODEL_IMAGE_BYTES = 1_000_000
+const MODEL_IMAGE_EDGE = 1568
+
+/** The image at `path`, as the JPEG the agent sees; null if ImageMagick can't read it. Of a GIF, its first frame. */
+async function forModel(sb: Sandbox, path: string): Promise<Uint8Array | null> {
+  const edge = `${MODEL_IMAGE_EDGE}x${MODEL_IMAGE_EDGE}>`
+  const r = await sb.run(['magick', `${path}[0]`, '-auto-orient', '-resize', edge, '-background', 'white', '-alpha', 'remove', '-quality', '85', 'jpeg:-'])
+  return r.code === 0 && r.stdout.length ? r.stdout : null
 }
 
 const kb = (n: number) => (n < 1e6 ? `${Math.round(n / 1e3)} KB` : `${(n / 1e6).toFixed(1)} MB`)
 
 /**
  * Save a turn's attachments in the sandbox (`~/uploads/turn-<n>/`), and return the content that tells the agent
- * where they are, followed by the images themselves, for it to see.
+ * where they are, followed by the images themselves, for it to see: as they are, or shrunk if larger than
+ * `MODEL_IMAGE_BYTES`.
  */
 export async function placeUploads(sb: Sandbox, turn: number, files: UploadFile[]): Promise<unknown[]> {
   if (!files.length) return []
@@ -148,19 +165,28 @@ export async function placeUploads(sb: Sandbox, turn: number, files: UploadFile[
   await must(sb, 'making the uploads folder', ['mkdir', '-p', dir])
   const used = new Set<string>()
   const lines: string[] = []
+  const images: unknown[] = []
   for (const f of files) {
     let name = f.name
     for (let i = 2; used.has(name); i++) name = f.name.replace(/(\.[^.]+)?$/, `-${i}$1`)
     used.add(name)
-    await writeFile(sb, `${dir}/${name}`, f.data)
-    lines.push(`- ${dir}/${name} (${f.type}, ${kb(f.data.byteLength)})`)
+    const path = `${dir}/${name}`
+    // Only a small image is held here, to show as it is; other files go straight from storage to the sandbox.
+    const small = isImage(f.type) && f.size <= MODEL_IMAGE_BYTES ? new Uint8Array(await new Response(await f.open()).arrayBuffer()) : null
+    await writeFile(sb, path, small ?? (await f.open()))
+    let view: { type: string; data: Uint8Array } | null = small && { type: f.type, data: small }
+    if (isImage(f.type) && !small) {
+      const shrunk = await forModel(sb, path)
+      view = shrunk && { type: 'image/jpeg', data: shrunk }
+    }
+    lines.push(`- ${path} (${f.type}, ${kb(f.size)}${isImage(f.type) && !view ? "; it couldn't be shown to you here" : ''})`)
+    if (view) images.push({ type: 'image', source: { type: 'base64', media_type: view.type, data: base64(view.data) } })
   }
   const note = [
     `The member attached ${files.length === 1 ? 'a file' : `${files.length} files`}, saved here:`,
     ...lines,
     "Copy what you use into the site, resized and compressed as the site's conventions say; the uploads folder isn't part of your change.",
   ].join('\n')
-  const images = files.filter(f => isImage(f.type)).map(f => ({ type: 'image', source: { type: 'base64', media_type: f.type, data: base64(f.data) } }))
   return [{ type: 'text', text: note }, ...images]
 }
 

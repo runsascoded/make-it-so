@@ -60,6 +60,7 @@ import { containerSandbox } from '../runner/sandbox'
 import type { Sandbox } from '../runner/sandbox'
 import { mailFor, replyToTurn } from './email'
 import type { Env } from './env'
+import { uploadBody } from './files'
 import { notifierFor, ping, quoted, sessionUrl } from './notify'
 import type { Notify } from './notify'
 import { INTERCEPTS } from './outbound'
@@ -260,7 +261,7 @@ export function runnerClass(config: MisConfig) {
         }
         let content = claimed.content
         if (claimed.attachments.length) {
-          const files = await Promise.all(claimed.attachments.map(async a => ({ name: a.name, type: a.type, data: await db.uploadData(a.id) })))
+          const files = claimed.attachments.map(a => ({ name: a.name, type: a.type, size: a.size, open: () => uploadBody(this.env, s.init.site, a.id) }))
           content = [...content, ...(await placeUploads(sb, turn, files))]
         }
         const resumed = s.restarted && this.resumes(s)

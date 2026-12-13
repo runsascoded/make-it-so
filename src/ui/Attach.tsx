@@ -1,7 +1,7 @@
 /** Attaching photos and PDFs to a request: picked, pasted or dropped, shrunk if need be, and uploaded at once. */
 import { useEffect, useRef, useState } from 'react'
 import type { ClipboardEvent, DragEvent } from 'react'
-import { isImage, MAX_ATTACHMENTS, MAX_UPLOAD_BYTES, UPLOAD_TYPES } from '../uploads'
+import { isImage, MAX_ATTACHMENTS, MAX_UPLOAD_BYTES, MAX_UPLOAD_SIZE, UPLOAD_TYPES } from '../uploads'
 import type { Attachment } from '../uploads'
 import { uploadFile, uploadUrl } from './api'
 
@@ -24,7 +24,7 @@ const stem = (name: string) => name.replace(/\.[^.]+$/, '')
 async function prepare(f: File): Promise<Prepared> {
   if (UPLOAD_TYPES[f.type] && f.size <= MAX_UPLOAD_BYTES) return { blob: f, name: f.name, type: f.type }
   if (!f.type.startsWith('image/')) {
-    if (UPLOAD_TYPES[f.type]) throw new Error(`${f.name} is larger than ${(MAX_UPLOAD_BYTES / 1e6).toFixed(1)} MB`)
+    if (UPLOAD_TYPES[f.type]) throw new Error(`${f.name} is larger than ${MAX_UPLOAD_SIZE}`)
     throw new Error(`${f.name}: only photos and PDFs can be attached`)
   }
   const bitmap = await createImageBitmap(f).catch(() => {
