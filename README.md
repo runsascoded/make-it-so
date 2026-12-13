@@ -52,12 +52,12 @@ Without Docker here, run it on a Linux VM that has it (e.g. an [exe.dev] VM): `s
 
 ## Deploying
 
-Each org's deployment is `deployments/<org>/`: its `make-it-so.jsonc` and a `wrangler.jsonc` pinning its Cloudflare account, which needs the Workers Paid plan for containers. `scripts/wr <org> …` runs wrangler as that org: with the API token in `deployments/<org>/.envrc` (`export CLOUDFLARE_API_TOKEN=…`, mode 600, never committed), or else the wrangler profile named by `WRANGLER_PROFILE`. The first time:
+Each org's deployment is `deployments/<org>/`: its `make-it-so.jsonc` and a `wrangler.jsonc` pinning its Cloudflare account, which needs the Workers Paid plan for containers. `scripts/wr <org> …` runs wrangler as that org: with the API token in `deployments/<org>/.envrc` (`export CLOUDFLARE_API_TOKEN=…`, mode 600, never committed), or else the wrangler profile named by `WRANGLER_PROFILE`. An account-owned token needs Workers Scripts, D1, Containers and Cloudchamber edit and Account Settings read on the account, and Workers Routes edit and Zone read on the site's zone; without DNS edit it can't touch the zone's other records. The first time:
 
 ```bash
 scripts/wr <org> d1 create make-it-so-auth          # put both databases' ids in wrangler.jsonc
 scripts/wr <org> d1 create make-it-so
-scripts/wr <org> email sending enable <mail domain>
+scripts/wr <org> email sending enable <mail domain>   # needs Email Sending edit; otherwise onboard the domain in the dashboard
 scripts/deploy <org>
 scripts/wr <org> secret put SESSION_SECRET -c deployments/<org>/wrangler.jsonc   # and the others in src/worker/env.ts
 ```
