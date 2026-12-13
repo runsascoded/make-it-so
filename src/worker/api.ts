@@ -11,7 +11,7 @@ import { invalidScopes, isAdmin, roleFor } from '../scopes'
 import type { Members, Meta, SiteSummary } from '../types'
 import { MAX_ATTACHMENTS, MAX_UPLOAD_BYTES, UPLOAD_TYPES, UPLOADS_PER_DAY, uploadName, uploadType } from '../uploads'
 import { devSignInEnabled, mailer } from './auth'
-import { decideHold, emailDeps } from './email'
+import { decideHold, decideReply, emailDeps } from './email'
 import type { Gate } from './auth'
 import type { Env } from './env'
 import { HttpError, json, jsonBody, optString } from './http'
@@ -71,7 +71,7 @@ async function route(req: Request, env: Env, config: MisConfig, gate: Gate, url:
     return uploads(req, env, s, member, up[2] ? decodeURIComponent(up[2]) : null)
   }
 
-  const m = path.match(/^\/api\/sites\/([^/]+)(\/sessions(?:\/([^/]+)(\/run|\/messages|\/hold|\/stop)?)?)?$/)
+  const m = path.match(/^\/api\/sites\/([^/]+)(\/sessions(?:\/([^/]+)(\/run|\/messages|\/hold|\/stop|\/replies\/([^/]+))?)?)?$/)
   const summary = m && siteSummary(config, decodeURIComponent(m[1]), member)
   if (!m || !summary) return json({ error: 'not found' }, 404)
   const site = summary.id
@@ -112,6 +112,18 @@ async function route(req: Request, env: Env, config: MisConfig, gate: Gate, url:
     const r = await decideHold(env, emailDeps(env, config).run, { site, sessionId: decodeURIComponent(m[3]), decision, admin: member.email })
     if (!r.ok) return json({ error: r.error }, r.status)
     return json({ thread: await db.emailThread(decodeURIComponent(m[3])) })
+  }
+
+  if (m[3] && m[5] && method === 'POST') {
+    // A held reply: admins use it as the session's next message, or discard it (`decideReply`).
+    if (!isAdmin(member.scopes)) return json({ error: 'admins only' }, 403)
+    const decision = (await jsonBody(req)).decision
+    if (decision !== 'use' && decision !== 'discard') return json({ error: 'decision must be use or discard' }, 400)
+    if (!env.RUNNERS && decision === 'use') return json({ error: 'this deployment has no session runners' }, 503)
+    const sessionId = decodeURIComponent(m[3])
+    const r = await decideReply(env, emailDeps(env, config).run, { site, sessionId, replyId: decodeURIComponent(m[5]), decision, admin: member.email })
+    if (!r.ok) return json({ error: r.error }, r.status)
+    return json({ heldReplies: await db.heldReplies(sessionId) })
   }
 
   if (m[3] && m[4] === '/stop' && method === 'POST') {
@@ -168,15 +180,17 @@ async function route(req: Request, env: Env, config: MisConfig, gate: Gate, url:
   if (m[3] && !m[4] && method === 'GET') {
     const session = await db.getSession(decodeURIComponent(m[3]), site, viewer)
     if (!session) return json({ error: 'not found' }, 404)
-    const [proposal, journal, events, usage, email] = await Promise.all([
+    const [proposal, journal, events, usage, email, heldReplies] = await Promise.all([
       // Visible whenever its session is
       db.getProposal(session.proposalId, site, viewer),
       db.journal(session.id),
       db.events(session.proposalId),
       db.sessionUsage(session.id),
       db.emailThread(session.id),
+      // Their text claims to be the member's, unverified: for admins to judge, not for the session's other viewers.
+      isAdmin(member.scopes) ? db.heldReplies(session.id) : [],
     ])
-    return json({ site: summary, session, proposal, journal, events, usage, email })
+    return json({ site: summary, session, proposal, journal, events, usage, email, heldReplies })
   }
 
   return json({ error: 'not found' }, 404)

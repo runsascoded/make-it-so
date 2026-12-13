@@ -6,7 +6,7 @@ import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { conversationFile, MIS_DIR, restartNote, resumeNote, stopNote, turnInput, UPLOADS_DIR } from '../src/runner/core'
 import { SITE_DIR } from '../src/runner/events'
 import { store } from '../src/worker/store'
-import { dec, enc, FakeSandbox, fakeSandboxes, ok, sentMail } from './fake-sandbox'
+import { dec, enc, FakeSandbox, fakeSandboxes, ok, sentMail, sentPings } from './fake-sandbox'
 
 const ED = 'ed@example.org'
 const ADMIN = 'admin@example.org'
@@ -28,6 +28,7 @@ afterEach(() => {
   vi.restoreAllMocks()
   fakeSandboxes.clear()
   sentMail.length = 0
+  sentPings.length = 0
 })
 
 interface GitHubCall {
@@ -214,6 +215,9 @@ describe('a session', () => {
     ])
     const p1 = await db.proposalById(proposal.id)
     expect([p1!.headSha, p1!.prNumber, p1!.status]).toEqual([C1, 7, 'open'])
+    // The admins hear of the PR once; later commits to it aren't news.
+    const prPing = [`Pull request #7 opened on www, for ${ED}: session ${session.id}`, pr, `Session: https://mis.example.org/s/www/sessions/${session.id}`].join('\n')
+    expect(sentPings).toEqual([prPing])
 
     // With no message waiting, the next step asks for one.
     expect(await runDurableObjectAlarm(stub)).toBe(true)
@@ -262,6 +266,7 @@ describe('a session', () => {
       ['commit', { turn: 2, sha: C2 }],
     ])
     expect((await db.proposalById(proposal.id))!.headSha).toBe(C2)
+    expect(sentPings).toEqual([prPing])
 
     // A turn that changes nothing says so, rather than listing the session's files again, and commits nothing.
     gh.length = 0
@@ -290,6 +295,11 @@ describe('a session', () => {
     ])
     const p1 = (await db.proposalById(proposal.id))!
     expect([p1.headSha, p1.prNumber]).toEqual([C1, null])
+    const page = `Session: https://mis.example.org/s/www/sessions/${init.session}`
+    expect(sentPings).toEqual([
+      [`GitHub refused a step on www, for ${ED}: session ${init.session}`, '`opening the pull request: GitHub said 422: Validation Failed; busy`', page].join('\n'),
+    ])
+    sentPings.length = 0
 
     // The next turn changes nothing: the same tree, so no commit, and the PR opens.
     gh.length = 0
@@ -315,6 +325,7 @@ describe('a session', () => {
     ])
     const p2 = (await db.proposalById(proposal.id))!
     expect([p2.headSha, p2.prNumber]).toEqual([C1, 7])
+    expect(sentPings).toEqual([[`Pull request #7 opened on www, for ${ED}: session ${init.session}`, 'https://github.com/example-org/www-dev/pull/7', page].join('\n')])
   })
 
   it('restarts a stopped sandbox from the proposal branch, restoring the kept changes, and tells the agent and the member', async () => {
@@ -556,6 +567,13 @@ describe('a session', () => {
     expect(gh).toEqual([])
     const blocked = (await db.getSession(session.id, 'checked', { email: ED, publisher: false }))!
     expect([blocked.attention, blocked.attentionMessage]).toEqual(['blocked', "The site's tests fail with these changes: reply to have the agent try again"])
+    expect(sentPings).toEqual([
+      [
+        `Turn 1 ended blocked on checked, for ${ED}: session ${session.id}`,
+        "`The site's tests fail with these changes: reply to have the agent try again`",
+        `Session: https://mis.example.org/s/checked/sessions/${session.id}`,
+      ].join('\n'),
+    ])
 
     // The member asks again; the agent changes nothing more, the tests pass this time, and the kept changes go in.
     failing.clear()

@@ -1,6 +1,6 @@
 /** make-it-so's D1 tables (`migrations/`): proposals, sessions, the chat journal, proposal events, usage. */
 import { branchFor, newId } from '../ids'
-import type { Block, EmailThread, HoldDecision, Lifecycle, Proposal, ProposalEvent, ProposalStatus, Session, SessionUsage } from '../types'
+import type { Block, EmailThread, HeldReply, HoldDecision, Lifecycle, Proposal, ProposalEvent, ProposalStatus, ReplyDecision, Session, SessionUsage } from '../types'
 import type { Draft } from '../runner/events'
 import type { Attachment } from '../uploads'
 import type { Usage } from '../usage'
@@ -127,6 +127,20 @@ export interface NewSession {
 
 /** A user block's body: the member's text, and the files attached to it. */
 const messageBody = (text: string, attachments: Attachment[]) => (attachments.length ? { text, attachments } : { text })
+
+interface HeldReplyRow {
+  id: string
+  session_id: string
+  sender: string
+  body: string
+  status: HeldReply['status']
+  created_at: number
+}
+
+const heldReply = (r: HeldReplyRow): HeldReply => {
+  const body = JSON.parse(r.body) as { text: string; attachments?: Attachment[] }
+  return { id: r.id, sessionId: r.session_id, sender: r.sender, text: body.text, attachments: body.attachments ?? [], status: r.status, createdAt: r.created_at }
+}
 
 
 export function store(db: D1Database, ids: () => string = newId) {
@@ -488,15 +502,53 @@ export function store(db: D1Database, ids: () => string = newId) {
         .run()
     },
 
-    /** Threads held on a site since `since`: a cap on how many a day can ask for an admin. */
+    /** Threads and replies held on a site since `since`: a cap on how many a day can ask for an admin. */
     async countHeldSince(site: string, since: number): Promise<number> {
       const r = await db
         .prepare(
-          "SELECT COUNT(*) AS n FROM email_threads t JOIN sessions s ON s.id = t.session_id WHERE s.site = ? AND t.created_at >= ? AND (t.status = 'held' OR t.decision IS NOT NULL)",
+          `SELECT
+             (SELECT COUNT(*) FROM email_threads t JOIN sessions s ON s.id = t.session_id
+              WHERE s.site = ?1 AND t.created_at >= ?2 AND (t.status = 'held' OR t.decision IS NOT NULL))
+           + (SELECT COUNT(*) FROM email_held_replies r JOIN sessions s ON s.id = r.session_id WHERE s.site = ?1 AND r.created_at >= ?2) AS n`,
         )
         .bind(site, since)
         .first<{ n: number }>()
       return r?.n ?? 0
+    },
+
+    /** Hold a reply for an admin, attaching its files to the session (`migrations/0006_held_replies.sql`). */
+    async holdReply(h: { sessionId: string; sender: string; text: string; attachments: Attachment[] }): Promise<HeldReply> {
+      const reply: HeldReply = { id: ids(), status: 'held', createdAt: now(), ...h }
+      await db.batch([
+        db
+          .prepare('INSERT INTO email_held_replies (id, session_id, sender, body, created_at) VALUES (?, ?, ?, ?, ?)')
+          .bind(reply.id, h.sessionId, h.sender, JSON.stringify(messageBody(h.text, h.attachments)), reply.createdAt),
+        ...attachStatements(h.attachments, h.sessionId),
+      ])
+      return reply
+    },
+
+    async heldReply(id: string): Promise<HeldReply | null> {
+      const r = await db.prepare('SELECT * FROM email_held_replies WHERE id = ?').bind(id).first<HeldReplyRow>()
+      return r && heldReply(r)
+    },
+
+    /** A session's replies still waiting for an admin, oldest first. */
+    async heldReplies(sessionId: string): Promise<HeldReply[]> {
+      const { results } = await db
+        .prepare("SELECT * FROM email_held_replies WHERE session_id = ? AND status = 'held' ORDER BY created_at, rowid")
+        .bind(sessionId)
+        .all<HeldReplyRow>()
+      return results.map(heldReply)
+    },
+
+    /** An admin's decision on a held reply; false if it isn't held (another admin decided first). */
+    async decideReply(id: string, decision: ReplyDecision, by: string): Promise<boolean> {
+      const r = await db
+        .prepare("UPDATE email_held_replies SET status = ?, decided_by = ?, decided_at = ? WHERE id = ? AND status = 'held'")
+        .bind(decision === 'use' ? 'used' : 'discarded', by, now(), id)
+        .run()
+      return r.meta.changes > 0
     },
 
     /** An admin's decision on a held thread; false if it isn't held (another admin decided first). */

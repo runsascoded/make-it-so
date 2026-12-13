@@ -78,3 +78,6 @@ export const fakeSandboxes = new Map<string, FakeSandbox>()
 
 /** Email replies the test worker's runners sent, in order. */
 export const sentMail: Outgoing[] = []
+
+/** Admin pings the test worker's runners sent, in order. */
+export const sentPings: string[] = []

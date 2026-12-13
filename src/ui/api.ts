@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import type { Block, EmailThread, HoldDecision, Members, Meta, Proposal, ProposalEvent, Session, SessionUsage, SiteSummary } from '../types'
+import type { Block, EmailThread, HeldReply, HoldDecision, Members, Meta, Proposal, ProposalEvent, ReplyDecision, Session, SessionUsage, SiteSummary } from '../types'
 import type { Attachment } from '../uploads'
 
 export class ApiError extends Error {
@@ -62,6 +62,8 @@ export interface SessionDetail {
   usage: SessionUsage
   /** The session's email thread, if it started by email. */
   email: EmailThread | null
+  /** Replies on it waiting for an admin; for admins only, empty for anyone else. */
+  heldReplies: HeldReply[]
 }
 
 const sessionUrl = (site: string, id: string) => `/api/sites/${encodeURIComponent(site)}/sessions/${encodeURIComponent(id)}`
@@ -103,6 +105,17 @@ export function useDecideHold(site: string, id: string) {
   return useMutation({
     mutationFn: (decision: HoldDecision) => call<{ thread: EmailThread }>(`${sessionUrl(site, id)}/hold`, { method: 'POST', body: { decision } }),
     onSuccess: () => qc.invalidateQueries({ queryKey: ['session', site, id] }),
+  })
+}
+
+/** An admin's decision on a held reply: use it as the session's next message, or discard it. */
+export function useDecideReply(site: string, id: string) {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: ({ reply, decision }: { reply: string; decision: ReplyDecision }) =>
+      call<{ heldReplies: HeldReply[] }>(`${sessionUrl(site, id)}/replies/${encodeURIComponent(reply)}`, { method: 'POST', body: { decision } }),
+    // On a refusal too: another admin decided first, so the page is behind.
+    onSettled: () => qc.invalidateQueries({ queryKey: ['session', site, id] }),
   })
 }
 

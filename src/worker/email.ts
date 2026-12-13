@@ -9,19 +9,19 @@ import { addressed, parseEmail, screen } from '../email/inbound'
 import { cloudflareMail, consoleMail, newMessageId, replyAddress, replySubject, resendMail, turnReplyText } from '../email/outbound'
 import type { Outgoing, SendMail } from '../email/outbound'
 import { subjectOf } from '../github'
-import type { HoldDecision } from '../types'
+import type { HoldDecision, ReplyDecision } from '../types'
 import { can, roleFor, siteScope } from '../scopes'
 import { MAX_ATTACHMENTS, MAX_UPLOAD_BYTES, UPLOADS_PER_DAY, uploadName, uploadType } from '../uploads'
 import type { Attachment } from '../uploads'
 import { isLoopback } from './auth'
 import type { Env } from './env'
-import { notifierFor, quoted } from './notify'
+import { notifierFor, ping, quoted, sessionUrl } from './notify'
 import type { Notify } from './notify'
 import type { RunnerInit } from './runner'
 import { store } from './store'
 
 const DAY_S = 86_400
-/** Held threads a site takes a day, before dropping more: each pings the admins, and its files take room. */
+/** Held threads and replies a site takes a day, before dropping more: each pings the admins, and its files take room. */
 export const HELD_PER_DAY = 10
 
 /** What handling a message does beyond the database: start the session's agent, send mail, ping admins. Tests substitute. */
@@ -68,8 +68,8 @@ export interface IncomingMail {
  * session whose agent waits, with no reply to the sender, until an admin runs it or admits the sender
  * (`decideHold`). A reply continues its session (by the plus-address it was sent to, else by `In-Reply-To` /
  * `References`), if it's from the member who started it and verified; on a held thread it joins the held request.
- * An unverified reply on an open thread isn't used, but the admins hear of it. Anything else is dropped without a
- * reply.
+ * An unverified reply on an open thread is held for an admin, who uses it or discards it (`decideReply`). Anything
+ * else is dropped without a reply.
  */
 export async function handleEmail(mail: IncomingMail, env: Env, config: MisConfig, deps: EmailDeps): Promise<void> {
   const route = Object.entries(config.sites).flatMap(([id, site]) => {
@@ -94,22 +94,20 @@ export async function handleEmail(mail: IncomingMail, env: Env, config: MisConfi
   const existing = sessionId ? await db.sessionById(sessionId) : null
   const thread = existing?.site === siteId ? await db.emailThread(existing.id) : null
   const session = thread ? existing : null
+  // Anyone could have sent an unverified reply on an open thread, so it waits for an admin.
+  let holdReply = false
   if (session && thread) {
     // The agent acts for the member who started the session, on their budget, as on the web.
     if (session.createdBy !== e.from) return log('dropped', { site: siteId, reason: 'not-the-sessions-member' })
     if (thread.status === 'rejected') return log('dropped', { site: siteId, reason: 'rejected' })
     if (thread.status === 'open') {
-      if (!e.verified) {
-        await db.addEvent(session.proposalId, session.id, null, 'unverified', null)
-        await ping(deps, unverifiedNotice(config, siteId, site, session.id, e.from, thread.subject))
-        return log('dropped', { site: siteId, reason: 'unverified-reply' })
-      }
+      holdReply = !e.verified
       // A thread an admin ran for its sender continues for them; otherwise they must still be a member.
-      if (!member && thread.decision !== 'thread') return log('dropped', { site: siteId, reason: 'not-a-member' })
+      if (!holdReply && !member && thread.decision !== 'thread') return log('dropped', { site: siteId, reason: 'not-a-member' })
     }
-  } else if (!member && (await db.countHeldSince(siteId, Math.floor(Date.now() / 1000) - DAY_S)) >= HELD_PER_DAY) {
-    return log('dropped', { site: siteId, reason: 'held-per-day' })
   }
+  if ((holdReply || (!session && !member)) && (await db.countHeldSince(siteId, Math.floor(Date.now() / 1000) - DAY_S)) >= HELD_PER_DAY)
+    return log('dropped', { site: siteId, reason: 'held-per-day' })
 
   const { taken, notes } = await takeAttachments(db, siteId, e.from, e.attachments)
   const text = [
@@ -120,6 +118,14 @@ export async function handleEmail(mail: IncomingMail, env: Env, config: MisConfi
   ]
     .filter(Boolean)
     .join('\n\n')
+
+  if (session && holdReply) {
+    await db.holdReply({ sessionId: session.id, sender: e.from, text, attachments: taken })
+    if (e.messageId) await db.addEmailMessage({ messageId: e.messageId, sessionId: session.id, direction: 'in' })
+    await db.addEvent(session.proposalId, session.id, null, 'reply-held', null)
+    await ping(deps.notify, heldReplyNotice(config, siteId, site, session.id, e.from, thread!.subject))
+    return log('held', { site: siteId, session: session.id, reply: true, verified: false })
+  }
 
   if (session) {
     await db.addMessage(session.id, e.from, text, taken)
@@ -162,14 +168,12 @@ export async function handleEmail(mail: IncomingMail, env: Env, config: MisConfi
     const why = e.verified ? `${e.from} isn't a member of this site` : `Cloudflare couldn't verify that this email came from ${e.from}`
     await db.updateSession(s.id, { attention: 'blocked', attentionMessage: `Held for an admin: ${why}` })
     await db.addEvent(proposal.id, s.id, null, 'held', { verified: e.verified })
-    await ping(deps, heldNotice(config, siteId, site, s.id, e.from, e.verified, subject || subjectOf(text)))
+    await ping(deps.notify, heldNotice(config, siteId, site, s.id, e.from, e.verified, subject || subjectOf(text)))
     return log('held', { site: siteId, session: s.id, verified: e.verified })
   }
   await deps.run({ session: s.id, site: siteId, member: e.from, proposalId: proposal.id, branch: proposal.branch })
   log('started', { site: siteId, session: s.id })
 }
-
-const sessionUrl = (config: MisConfig, site: string, id: string) => (config.url ? `${config.url}/s/${site}/sessions/${id}` : null)
 
 /** The admins' ping for a held thread: who, verified or not, the subject, and where to decide. Never its text. */
 function heldNotice(config: MisConfig, siteId: string, site: SiteConfig, id: string, from: string, verified: boolean, subject: string): string {
@@ -180,20 +184,10 @@ function heldNotice(config: MisConfig, siteId: string, site: SiteConfig, id: str
   ].join(' ')
 }
 
-/** The admins' ping for a reply on an open thread that wasn't used, because Cloudflare couldn't verify its sender. */
-function unverifiedNotice(config: MisConfig, siteId: string, site: SiteConfig, id: string, from: string, subject: string): string {
+/** The admins' ping for a reply on an open thread held because Cloudflare couldn't verify its sender. Never its text. */
+function heldReplyNotice(config: MisConfig, siteId: string, site: SiteConfig, id: string, from: string, subject: string): string {
   const url = sessionUrl(config, siteId, id)
-  return `Unverified reply on ${site.name}, claiming to be from ${quoted(from)}, on ${quoted(subject)}. Its text wasn't kept or passed to the agent${url ? `: ${url}` : '.'}`
-}
-
-/** Ping the admins; a failure is logged, not the message's. */
-async function ping(deps: EmailDeps, text: string) {
-  if (!deps.notify) return log('no-notifier')
-  try {
-    await deps.notify(text)
-  } catch (e) {
-    console.error('notifying admins failed', e)
-  }
+  return `Unverified reply held on ${site.name}, claiming to be from ${quoted(from)}, on ${quoted(subject)}. ${url ? `Use it or discard it: ${url}` : 'Use it or discard it on its session page.'}`
 }
 
 export type DecideResult = { ok: true } | { ok: false; status: 400 | 404 | 409; error: string }
@@ -239,6 +233,34 @@ export async function decideHold(
   await db.addEvent(proposal.id, session.id, o.admin, 'accepted', { decision: o.decision })
   await run({ session: session.id, site: o.site, member: thread.member, proposalId: proposal.id, branch: proposal.branch })
   log('accepted', { site: o.site, session: session.id, decision: o.decision })
+  return { ok: true }
+}
+
+/**
+ * An admin's decision on a held reply: use it as the session's next message, from its sender, and start the agent on
+ * it; or discard it. Its sender hears nothing either way, beyond the agent's reply to a reply that's used.
+ */
+export async function decideReply(
+  env: Env,
+  run: EmailDeps['run'],
+  o: { site: string; sessionId: string; replyId: string; decision: ReplyDecision; admin: string },
+): Promise<DecideResult> {
+  const db = store(env.DB)
+  const [reply, session] = await Promise.all([db.heldReply(o.replyId), db.sessionById(o.sessionId)])
+  if (!reply || !session || reply.sessionId !== session.id || session.site !== o.site) return { ok: false, status: 404, error: 'not found' }
+  const decided = { ok: false, status: 409, error: 'this reply is not held: an admin has decided on it' } as const
+  if (reply.status !== 'held' || !(await db.decideReply(reply.id, o.decision, o.admin))) return decided
+  if (o.decision === 'discard') {
+    await db.addEvent(session.proposalId, session.id, o.admin, 'reply-discarded', null)
+    log('reply-discarded', { site: o.site, session: session.id })
+    return { ok: true }
+  }
+  await db.addMessage(session.id, reply.sender, reply.text, reply.attachments)
+  await db.addEvent(session.proposalId, session.id, o.admin, 'reply-used', null)
+  const proposal = await db.proposalById(session.proposalId)
+  if (!proposal) throw new Error(`session ${session.id} has no proposal ${session.proposalId}`)
+  await run({ session: session.id, site: o.site, member: session.createdBy, proposalId: proposal.id, branch: proposal.branch })
+  log('reply-used', { site: o.site, session: session.id })
   return { ok: true }
 }
 

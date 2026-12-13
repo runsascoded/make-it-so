@@ -6,7 +6,7 @@ import { beforeAll, describe, expect, it } from 'vitest'
 import { addressed, parseEmail, screen, senderVerified, stripQuoted } from '../src/email/inbound'
 import type { Inbound } from '../src/email/inbound'
 import type { Outgoing } from '../src/email/outbound'
-import { decideHold, HELD_PER_DAY, handleEmail, replyToTurn } from '../src/worker/email'
+import { decideHold, decideReply, HELD_PER_DAY, handleEmail, replyToTurn } from '../src/worker/email'
 import type { Env } from '../src/worker/env'
 import type { RunnerInit } from '../src/worker/runner'
 import { store } from '../src/worker/store'
@@ -319,16 +319,7 @@ describe('handleEmail', () => {
     await receive({ messageId: 'b4@example.org', headers: ['List-Id: <board.example.org>'] })
     await receive({ messageId: 'b6@example.org', from: FLO, body: 'Me too.' }, `www+${id}@mis.example.org`)
     await receive({ messageId: 'b7@example.org' }, 'events@mis.example.org')
-    // A member's reply that Cloudflare couldn't verify doesn't continue the session, but the admins hear of it.
-    await receive({ messageId: 'b8@example.org', body: 'Make it 11.', auth: null }, `www+${id}@mis.example.org`)
-    expect([runs.length, sent, pings, await userTexts(id)]).toEqual([
-      1,
-      [],
-      [
-        `Unverified reply on ${TEST_CONFIG.sites.www.name}, claiming to be from \`${ED}\`, on \`Add the cleanup to the events page\`. Its text wasn't kept or passed to the agent: ${TEST_CONFIG.url}/s/www/sessions/${id}`,
-      ],
-      ['Add the cleanup to the events page\n\nSaturday the 14th at 10, at the Sixth Street end.'],
-    ])
+    expect([runs.length, sent, pings, await userTexts(id)]).toEqual([1, [], [], ['Add the cleanup to the events page\n\nSaturday the 14th at 10, at the Sixth Street end.']])
   })
 
   it("holds a non-member's new thread, and an unverified one, for an admin: no agent, no reply, a ping", async () => {
@@ -431,12 +422,12 @@ describe('decideHold', () => {
       ['ok', null],
       'thread',
       ['Cleanup photos\n\nTwo photos from Saturday.', 'Use the second.'],
-      // The unverified reply isn't used, and isn't lost silently.
+      // The unverified reply waits for an admin.
       [
         ['accepted', 'admin@example.org', { decision: 'thread' }],
-        ['unverified', null, null],
+        ['reply-held', null, null],
       ],
-      `Unverified reply on ${TEST_CONFIG.sites.www.name}, claiming to be from \`volunteer@example.com\`, on \`Cleanup photos\`. Its text wasn't kept or passed to the agent: ${TEST_CONFIG.url}/s/www/sessions/${id}`,
+      `Unverified reply held on www, claiming to be from \`volunteer@example.com\`, on \`Cleanup photos\`. Use it or discard it: https://mis.example.org/s/www/sessions/${id}`,
       'held',
       null,
     ])
@@ -478,6 +469,85 @@ describe('decideHold', () => {
       ['archived', 'Rejected by admin@example.org'],
       ['SEO services\n\nWe can help.'],
       'rejected',
+    ])
+  })
+})
+
+describe('held replies', () => {
+  const decide = (run: (i: RunnerInit) => Promise<void>, sessionId: string, replyId: string, decision: 'use' | 'discard', site = 'www') =>
+    decideReply(env, run, { site, sessionId, replyId, decision, admin: 'admin@example.org' })
+  const decided = { ok: false, status: 409, error: 'this reply is not held: an admin has decided on it' }
+
+  it("holds a member's unverified reply on an open thread, with its files, until an admin uses it as the next message", async () => {
+    const { runs, sent, pings, receive, run } = handler()
+    const db = store(env.DB)
+    await receive({ messageId: 'u1@example.org' })
+    const id = runs[0].session
+    const first = 'Add the cleanup to the events page\n\nSaturday the 14th at 10, at the Sixth Street end.'
+    const reply = { messageId: 'u2@example.org', body: 'Make it 11.', auth: null, files: [{ name: 'map.png', type: 'image/png', data: PNG }] }
+    await receive(reply, `www+${id}@mis.example.org`)
+    // Delivered twice: held once.
+    await receive(reply, `www+${id}@mis.example.org`)
+    const [held] = await db.heldReplies(id)
+    const attachments = [{ id: held.attachments[0]?.id, name: 'map.png', type: 'image/png', size: PNG.length }]
+    expect([runs.length, sent, pings, await userTexts(id), await db.heldReplies(id)]).toEqual([
+      1,
+      [],
+      [`Unverified reply held on www, claiming to be from \`${ED}\`, on \`Add the cleanup to the events page\`. Use it or discard it: https://mis.example.org/s/www/sessions/${id}`],
+      [first],
+      [{ id: held.id, sessionId: id, sender: ED, text: 'Make it 11.', attachments, status: 'held', createdAt: held.createdAt }],
+    ])
+    // Its file is the session's, so admins can look at it before deciding.
+    expect((await db.uploadInfo(attachments[0].id!, 'www'))!.sessionId).toBe(id)
+
+    expect([await decide(run, id, held.id, 'use'), await decide(run, id, held.id, 'discard')]).toEqual([{ ok: true }, decided])
+    const session = (await db.sessionById(id))!
+    const [, message] = (await db.journal(id)).filter(b => b.kind === 'user')
+    expect([
+      runs.map(r => [r.session, r.member]),
+      [message.author, message.body],
+      await db.heldReplies(id),
+      (await db.heldReply(held.id))!.status,
+      (await db.events(session.proposalId)).slice(2).map(e => [e.kind, e.actor]),
+    ]).toEqual([
+      [
+        [id, ED],
+        [id, ED],
+      ],
+      [ED, { text: 'Make it 11.', attachments }],
+      [],
+      'used',
+      [
+        ['reply-held', null],
+        ['reply-used', 'admin@example.org'],
+      ],
+    ])
+  })
+
+  it("discards a held reply without running the agent, and finds no reply under another session or site", async () => {
+    const { runs, receive, run } = handler()
+    const db = store(env.DB)
+    await receive({ messageId: 'v1@example.org' })
+    await receive({ messageId: 'v2@example.org', subject: 'Another request' })
+    const [id, other] = [runs[0].session, runs[1].session]
+    await receive({ messageId: 'v3@example.org', body: 'Never mind.', auth: null }, `www+${id}@mis.example.org`)
+    const [held] = await db.heldReplies(id)
+    const notFound = { ok: false, status: 404, error: 'not found' }
+    expect([
+      await decide(run, other, held.id, 'use'),
+      await decide(run, id, held.id, 'use', 'checked'),
+      await decide(run, id, 'nosuchreply', 'use'),
+      await decide(run, id, held.id, 'discard'),
+      await decide(run, id, held.id, 'use'),
+    ]).toEqual([notFound, notFound, notFound, { ok: true }, decided])
+    expect([runs.length, await userTexts(id), await db.heldReplies(id), (await db.events((await db.sessionById(id))!.proposalId)).slice(2).map(e => [e.kind, e.actor])]).toEqual([
+      2,
+      ['Add the cleanup to the events page\n\nSaturday the 14th at 10, at the Sixth Street end.'],
+      [],
+      [
+        ['reply-held', null],
+        ['reply-discarded', 'admin@example.org'],
+      ],
     ])
   })
 })
@@ -556,5 +626,11 @@ describe('held threads a day', () => {
     const already = await store(env.DB).countHeldSince('www', Math.floor(Date.now() / 1000) - 86_400)
     for (let i = already; i <= HELD_PER_DAY; i++) await receive({ messageId: `cap${i}@example.org`, from: `stranger${i}@example.com` })
     expect([pings.length, await store(env.DB).sessionForMessages([`cap${HELD_PER_DAY}@example.org`])]).toEqual([HELD_PER_DAY - already, null])
+    // A member's thread still starts, but an unverified reply on it is dropped too.
+    const member = handler()
+    await member.receive({ messageId: 'cap-member@example.org' })
+    const id = member.runs[0].session
+    await member.receive({ messageId: 'cap-reply@example.org', body: 'Make it 11.', auth: null }, `www+${id}@mis.example.org`)
+    expect([member.runs.length, member.pings, await store(env.DB).heldReplies(id)]).toEqual([1, [], []])
   })
 })

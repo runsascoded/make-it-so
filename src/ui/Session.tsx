@@ -5,9 +5,9 @@ import remarkGfm from 'remark-gfm'
 import { journalItems } from '../journal'
 import type { Steps } from '../journal'
 import { linkParts } from '../links'
-import type { Block, EmailThread, ProposalEvent, Session } from '../types'
+import type { Block, EmailThread, HeldReply, ProposalEvent, Session } from '../types'
 import type { Attachment } from '../uploads'
-import { ApiError, useDecideHold, useRunSession, useSendMessage, useSession, useStopTurn } from './api'
+import { ApiError, useDecideHold, useDecideReply, useRunSession, useSendMessage, useSession, useStopTurn } from './api'
 import { AttachButton, AttachmentList, PendingAttachments, useAttachments } from './Attach'
 import { NotFound } from './App'
 import { eventDetail } from './format'
@@ -26,7 +26,9 @@ const EVENT_LABEL: Record<string, string> = {
   held: 'Email held for an admin',
   accepted: 'Emailed request accepted',
   rejected: 'Emailed request rejected',
-  unverified: "Emailed reply not used: its sender's address wasn't verified",
+  'reply-held': "Emailed reply held for an admin: its sender's address wasn't verified",
+  'reply-used': 'Held reply used',
+  'reply-discarded': 'Held reply discarded',
 }
 
 /** The agent's messages: Markdown (GitHub's flavor, no raw HTML), its links opening in a new tab. */
@@ -230,11 +232,52 @@ function HeldControls({ site, session, email }: { site: string; session: Session
   )
 }
 
+/**
+ * Emailed replies held because Cloudflare couldn't verify their sender, for an admin to judge: anyone could have
+ * written them. Only a reply that's used reaches the chat and the agent.
+ */
+function HeldReplies({ site, id, replies }: { site: string; id: string; replies: HeldReply[] }) {
+  const decide = useDecideReply(site, id)
+  const one = replies.length === 1
+  return (
+    <div className="panel held">
+      <p className="muted">
+        {one ? 'An emailed reply is' : `${replies.length} emailed replies are`} held: Cloudflare couldn't verify that {one ? 'it' : 'they'} came from the address
+        given. The agent hasn't seen {one ? 'it' : 'them'}.
+      </p>
+      <ol className="journal">
+        {replies.map(r => (
+          <li key={r.id} className="block user">
+            <div className="meta muted">
+              Claiming to be from {r.sender} · <When t={r.createdAt} />
+            </div>
+            {r.text && <div className="text">{r.text}</div>}
+            {r.attachments.length ? <AttachmentList site={site} attachments={r.attachments} /> : null}
+            <div className="row wrap">
+              <Tip content="Add it to the chat as the sender's next message, and start the agent on it.">
+                <button type="button" className="button primary" disabled={decide.isPending} onClick={() => decide.mutate({ reply: r.id, decision: 'use' })}>
+                  Use it
+                </button>
+              </Tip>
+              <Tip content="Drop it. The sender hears nothing.">
+                <button type="button" className="button danger" disabled={decide.isPending} onClick={() => decide.mutate({ reply: r.id, decision: 'discard' })}>
+                  Discard
+                </button>
+              </Tip>
+            </div>
+          </li>
+        ))}
+      </ol>
+      {decide.error && <p className="error">{decide.error.message}</p>}
+    </div>
+  )
+}
+
 export function SessionPage({ site, id, me, admin }: { site: string; id: string; me: string; admin: boolean }) {
   const detail = useSession(site, id)
   if (detail.error) return detail.error instanceof ApiError && detail.error.status === 404 ? <NotFound /> : <p className="error">{detail.error.message}</p>
   if (!detail.data) return null
-  const { site: s, session, proposal, journal, events, usage, email } = detail.data
+  const { site: s, session, proposal, journal, events, usage, email, heldReplies } = detail.data
   const mine = session.createdBy === me
   const pr = prOf(events)
   return (
@@ -293,6 +336,7 @@ export function SessionPage({ site, id, me, admin }: { site: string; id: string;
       )}
       {session.activeTurn !== null && (mine || admin) && <StopControl site={site} id={session.id} turn={session.activeTurn} />}
       {email?.status === 'held' && admin && <HeldControls site={site} session={session} email={email} />}
+      {admin && heldReplies.length > 0 && <HeldReplies site={site} id={session.id} replies={heldReplies} />}
       {mine && !FINISHED.includes(session.lifecycle) && (!email || email.status === 'open') && <Controls site={site} session={session} journal={journal} />}
 
       <h2>History</h2>

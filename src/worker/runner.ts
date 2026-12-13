@@ -18,6 +18,9 @@
  *
  * The journal and the session row live in D1, as the API reads them. Each judged change set is kept here, and, with
  * GitHub access, committed to the proposal's branch, whose PR opens with the first commit.
+ *
+ * Admins are pinged (`notify.ts`) when the PR opens, when GitHub refuses a step, when a turn ends blocked on its
+ * member, and when the session fails.
  */
 import { DurableObject } from 'cloudflare:workers'
 import { sameChanges } from '../changes'
@@ -57,6 +60,8 @@ import { containerSandbox } from '../runner/sandbox'
 import type { Sandbox } from '../runner/sandbox'
 import { mailFor, replyToTurn } from './email'
 import type { Env } from './env'
+import { notifierFor, ping, quoted, sessionUrl } from './notify'
+import type { Notify } from './notify'
 import { INTERCEPTS } from './outbound'
 import type { OutboundProps } from './outbound'
 import { store } from './store'
@@ -139,8 +144,8 @@ const sleep = (ms: number) => new Promise(r => setTimeout(r, ms))
 
 /** A turn's commit: the agent's summary (or the request's first line), then the member's request, quoted. */
 export function commitMessage(subject: string, request: string, session: string, turn: number): string {
-  const quoted = request.trim().slice(0, 1_000).split('\n').map(l => (l ? `> ${l}` : '>')).join('\n')
-  return `${subject}\n\nRequested in make-it-so session ${session}, turn ${turn}:\n\n${quoted}\n\nCo-Authored-By: Claude <noreply@anthropic.com>\n`
+  const quote = request.trim().slice(0, 1_000).split('\n').map(l => (l ? `> ${l}` : '>')).join('\n')
+  return `${subject}\n\nRequested in make-it-so session ${session}, turn ${turn}:\n\n${quote}\n\nCo-Authored-By: Claude <noreply@anthropic.com>\n`
 }
 
 export function runnerClass(config: MisConfig) {
@@ -434,6 +439,7 @@ export function runnerClass(config: MisConfig) {
       await this.ctx.storage.delete('stop')
       await store(this.env.DB).updateSession(s.init.session, { activeTurn: null, attentionMessage: null })
       await this.emailTurn(s, turn)
+      if (blocked) await this.pingAdmins(s, `Turn ${turn} ended blocked`, [quoted(blocked)])
       await this.ctx.storage.setAlarm(Date.now())
     }
 
@@ -449,6 +455,20 @@ export function runnerClass(config: MisConfig) {
     /** How replies are sent; tests substitute a recorder. */
     protected mailer(): SendMail | null {
       return mailFor(this.env, config)
+    }
+
+    /** How admins are pinged; tests substitute a recorder. */
+    protected notifier(): Notify | null {
+      return notifierFor(this.env)
+    }
+
+    /** Ping the admins that `what` happened in this session: its site, member and title, `lines`, then its page. */
+    private async pingAdmins(s: State, what: string, lines: string[] = []) {
+      const { site, session: id, member } = s.init
+      const title = (await store(this.env.DB).sessionById(id))?.title
+      const url = sessionUrl(config, site, id)
+      const head = `${what} on ${config.sites[site]?.name ?? site}, for ${member}: ${title ? quoted(title) : `session ${id}`}`
+      await ping(this.notifier(), [head, ...lines, ...(url ? [`Session: ${url}`] : [])].join('\n'))
     }
 
     /** The container, started (with its egress intercepts) if it isn't running. Tests substitute a scripted one. */
@@ -552,7 +572,7 @@ export function runnerClass(config: MisConfig) {
         if (!pr) {
           // The request that started the session, even when the PR opens at a later turn.
           const first = turn === 1 ? request : await db.turnRequest(id, 1)
-          const quoted = first.slice(0, 2_000).split('\n').map(l => `> ${l}`).join('\n')
+          const quote = first.slice(0, 2_000).split('\n').map(l => `> ${l}`).join('\n')
           pr = await openPullRequest(gh, {
             repo,
             branch: proposal.branch,
@@ -560,13 +580,14 @@ export function runnerClass(config: MisConfig) {
             title: proposal.title ?? subjectOf(first),
             body: [
               `Requested by ${s.init.member.split('@')[0]} in make-it-so session \`${id}\`:`,
-              quoted,
+              quote,
               ...(preview ? [`Preview: ${preview}`] : []),
               'make-it-so commits each turn of the session to this branch.',
             ].join('\n\n'),
           })
           await db.recordCommit(proposal.id, { headSha: head!, previewUrl: preview, prNumber: pr.number })
           await db.addEvent(proposal.id, id, null, 'pr', { number: pr.number, url: pr.url })
+          await this.pingAdmins(s, `Pull request #${pr.number} opened`, [pr.url, ...(preview ? [`Preview, once it builds: ${preview}`] : [])])
         }
         const lines = [
           committed
@@ -578,6 +599,7 @@ export function runnerClass(config: MisConfig) {
       } catch (e) {
         if (!(e instanceof GitHubError)) throw e
         const text = `GitHub refused a step (${e.message}). The changes are kept, and the next turn tries again.`
+        await this.pingAdmins(s, 'GitHub refused a step', [quoted(e.message)])
         return { draft: { kind: 'status', body: { text, status: 'error' } }, committed: false }
       }
     }
@@ -687,6 +709,7 @@ export function runnerClass(config: MisConfig) {
       s.phase = 'failed'
       await this.save(s)
       await this.emailTurn(s, turn)
+      await this.pingAdmins(s, 'Session failed', [quoted(message)])
       // Nothing more will run in it; its last judged changes are kept here.
       if (this.ctx.container?.running) await this.ctx.container.destroy()
     }

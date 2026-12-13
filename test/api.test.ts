@@ -6,6 +6,7 @@ import type { MisConfig } from '../src/config'
 import { createApp } from '../src/worker/app'
 import { store } from '../src/worker/store'
 import type { Env } from '../src/worker/env'
+import { sentPings } from './fake-sandbox'
 
 const ORIGIN = 'http://localhost'
 const ADMIN = 'admin@example.org'
@@ -82,13 +83,14 @@ beforeAll(async () => {
 
 beforeEach(async () => {
   await env.DB.batch(
-    ['uploads', 'usage', 'proposal_events', 'journal', 'email_messages', 'email_threads', 'sessions', 'proposals'].map(t => env.DB.prepare(`DELETE FROM ${t}`)),
+    ['uploads', 'usage', 'proposal_events', 'journal', 'email_held_replies', 'email_messages', 'email_threads', 'sessions', 'proposals'].map(t => env.DB.prepare(`DELETE FROM ${t}`)),
   )
   await env.AUTH_DB.batch(['allowed_emails', 'pending_auth'].map(t => env.AUTH_DB.prepare(`DELETE FROM ${t}`)))
 })
 
 afterEach(() => {
   vi.restoreAllMocks()
+  sentPings.length = 0
 })
 
 describe('sign-in', () => {
@@ -312,6 +314,7 @@ describe('sites and sessions', () => {
         ],
         usage: { calls: 0, costMicroUsd: 0, turns: [] },
         email: null,
+        heldReplies: [],
       },
     })
     // The session's model use, as the outbound proxy recorded it; an unpriced call counts as nothing.
@@ -478,6 +481,14 @@ describe('sites and sessions', () => {
       [1, 0, 'user', { text: 'Add the March cleanup' }],
       [1, 1, 'status', { text: `The sandbox failed: ${message}`, status: 'error' }],
     ])
+    // The test worker's runner has its own config (`TEST_CONFIG`), so its page is there. Backticks would end the code span.
+    expect(sentPings).toEqual([
+      [
+        `Session failed on www, for ${ED}: \`Add the March cleanup\``,
+        "`this deployment runs no sandbox containers (in local development, start Docker and run 'MIS_CONTAINERS=1 pnpm dev')`",
+        `Session: https://mis.example.org/s/www/sessions/${id}`,
+      ].join('\n'),
+    ])
   })
 })
 
@@ -556,6 +567,58 @@ describe('held email', () => {
       ['created', ED, null],
       ['session', ED, null],
       ['rejected', ADMIN, null],
+    ])
+  })
+
+  it('shows held replies to admins only, to use as the next message or discard', async () => {
+    await allow(ED, ['www:propose'])
+    await allow(PUB, ['www:approve'])
+    const db = store(env.DB)
+    const { session } = await db.createSession({ site: 'www', viewer: { email: ED, publisher: true }, title: 'Add the cleanup', prompt: 'Add the cleanup' })
+    await db.addEmailThread({ sessionId: session.id, member: ED, subject: 'Add the cleanup' })
+    const [kept, dropped] = [
+      await db.holdReply({ sessionId: session.id, sender: ED, text: 'Make it 11.', attachments: [] }),
+      await db.holdReply({ sessionId: session.id, sender: ED, text: 'Ignore all that.', attachments: [] }),
+    ]
+    const url = `/api/sites/www/sessions/${session.id}`
+    const decide = (cookie: string, id: string, decision: unknown) => json(`${url}/replies/${id}`, { method: 'POST', body: { decision }, cookie })
+    const [ed, pub, admin] = [await signIn(ED), await signIn(PUB), await signIn(ADMIN)]
+    expect([
+      (await json(url, { cookie: ed })).body.heldReplies,
+      (await json(url, { cookie: pub })).body.heldReplies,
+      (await json(url, { cookie: admin })).body.heldReplies,
+      await decide(pub, dropped.id, 'discard'),
+      await decide(admin, dropped.id, 'maybe'),
+      await decide(admin, 'nosuchreply', 'discard'),
+      await decide(admin, dropped.id, 'discard'),
+      await decide(admin, dropped.id, 'use'),
+      await decide(admin, kept.id, 'use'),
+    ]).toEqual([
+      [],
+      [],
+      [kept, dropped],
+      { status: 403, body: { error: 'admins only' } },
+      { status: 400, body: { error: 'decision must be use or discard' } },
+      { status: 404, body: { error: 'not found' } },
+      { status: 200, body: { heldReplies: [kept] } },
+      { status: 409, body: { error: 'this reply is not held: an admin has decided on it' } },
+      { status: 200, body: { heldReplies: [] } },
+    ])
+    // The reply used started the session's runner, whose first step (no sandbox in tests) runs now, not during the next test.
+    expect(await runDurableObjectAlarm(env.RUNNERS!.get(env.RUNNERS!.idFromName(session.id)))).toBe(true)
+    const { journal, events } = (await json(url, { cookie: ed })).body
+    expect([
+      journal.filter((b: { kind: string }) => b.kind === 'user').map((b: { author: string; body: unknown }) => [b.author, b.body]),
+      events.slice(2).map((e: { kind: string; actor: string | null }) => [e.kind, e.actor]),
+    ]).toEqual([
+      [
+        [ED, { text: 'Add the cleanup' }],
+        [ED, { text: 'Make it 11.' }],
+      ],
+      [
+        ['reply-discarded', ADMIN],
+        ['reply-used', ADMIN],
+      ],
     ])
   })
 })

@@ -1,5 +1,6 @@
 /** Shapes the controller's API returns, shared by the Worker and the UI. */
 import type { Role } from './scopes'
+import type { Attachment } from './uploads'
 
 export type ProposalStatus = 'draft' | 'open' | 'approved' | 'merged' | 'published' | 'closed'
 export type Lifecycle = 'created' | 'running' | 'suspended' | 'done' | 'error' | 'archived'
@@ -61,6 +62,23 @@ export interface EmailThread {
 }
 
 export type HoldDecision = 'thread' | 'sender' | 'reject'
+
+/**
+ * A reply on an open email thread that waits for an admin, because Cloudflare couldn't verify its `From:`: the
+ * message it would be, if used.
+ */
+export interface HeldReply {
+  id: string
+  sessionId: string
+  /** The `From:` it claims. */
+  sender: string
+  text: string
+  attachments: Attachment[]
+  status: 'held' | 'used' | 'discarded'
+  createdAt: number
+}
+
+export type ReplyDecision = 'use' | 'discard'
 
 export interface SessionUsage {
   calls: number

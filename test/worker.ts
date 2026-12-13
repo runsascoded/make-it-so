@@ -9,7 +9,8 @@ import { runnerClass } from '../src/worker/runner'
 import type { RunnerState } from '../src/worker/runner'
 import type { Sandbox } from '../src/runner/sandbox'
 import type { SendMail } from '../src/email/outbound'
-import { fakeSandboxes, sentMail } from './fake-sandbox'
+import type { Notify } from '../src/worker/notify'
+import { fakeSandboxes, sentMail, sentPings } from './fake-sandbox'
 
 export const TEST_CONFIG = validateConfig({
   org: 'Test Org',
@@ -39,12 +40,21 @@ export const TEST_CONFIG = validateConfig({
   },
 })
 
-/** The runner, with the scripted sandbox a test registered for the session in place of a container, if any, and email replies recorded in `sentMail`. */
+/**
+ * The runner, with the scripted sandbox a test registered for the session in place of a container, if any, email
+ * replies recorded in `sentMail`, and admin pings in `sentPings`.
+ */
 export class Runner extends runnerClass(TEST_CONFIG) {
   protected override mailer(): SendMail {
     return async m => {
       sentMail.push(m)
       return m.messageId
+    }
+  }
+
+  protected override notifier(): Notify {
+    return async text => {
+      sentPings.push(text)
     }
   }
 
