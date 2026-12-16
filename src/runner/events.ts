@@ -96,7 +96,8 @@ export function blocksFor(line: string): Draft[] {
     const failed = e.is_error === true || e.subtype !== 'success'
     const numTurns = typeof e.num_turns === 'number' ? { numTurns: e.num_turns } : {}
     const durationMs = typeof e.duration_ms === 'number' ? { durationMs: e.duration_ms } : {}
-    const why = [str(e.subtype), str(e.result)].filter(Boolean).join(': ')
+    // An API failure (no credit, a bad key) arrives as subtype 'success' with `is_error`; that subtype says nothing.
+    const why = [e.subtype === 'success' ? null : str(e.subtype), str(e.result)].filter(Boolean).join(': ')
     return [
       {
         kind: 'status',

@@ -376,6 +376,16 @@ describe("Claude Code's events", () => {
     ])
   })
 
+  it.each([
+    [{ subtype: 'success', is_error: true, result: 'Credit balance is too low' }, 'The agent stopped with an error (Credit balance is too low)'],
+    [{ subtype: 'error_during_execution', is_error: true, result: 'boom' }, 'The agent stopped with an error (error_during_execution: boom)'],
+    [{ subtype: 'success', is_error: true }, 'The agent stopped with an error (unknown)'],
+  ])('names why a failed result stopped, without a misleading "success" (%o)', (result, text) => {
+    expect(blocksFor(JSON.stringify({ type: 'result', num_turns: 1, ...result }))).toEqual([
+      { kind: 'status', body: { text, status: 'error', numTurns: 1 } },
+    ])
+  })
+
   it('splits complete lines from a partial one, without halving a multi-byte character', () => {
     const bytes = enc('{"a":"é"}\n{"b":"ü')
     const cut = bytes.subarray(0, bytes.length - 1)
