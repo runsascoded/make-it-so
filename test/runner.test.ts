@@ -123,6 +123,7 @@ describe('a turn', () => {
       "You are make-it-so's editing agent for Example Org website (https://example.org), working in a checkout of its repository on a branch of your own.",
       'Change page content only.',
       "The member reads your messages in a chat or by email, and usually isn't a developer. Say what changed as a visitor would see it (which page and section, what it now says or shows), not file names, line numbers or code, unless they ask. Keep it short.",
+      'Others can take part in a session: a message from anyone but the member who started it begins with a line saying who wrote it, like "[From name@example.org]". Everyone in the session reads your replies.',
       'Limits make-it-so enforces outside of you:',
       '- Only these paths may change:\n- pages/ (.tsx, .scss)\n- public/images/ (.jpg, .png)\n  Changes anywhere else, and SVG or HTML files, hidden files, package manifests, lockfiles or agent instruction files, are refused when your work is collected, and then none of it is proposed.',
       `- You can't push or open pull requests: make-it-so proposes your changes for review. You needn't commit. When a turn changes files, write a one-line summary of the change to ${MIS_DIR}/summary, for the site's history rather than the member: imperative, under 72 characters, saying what changed where (e.g. "Link the library on the 2026 Events page").`,
@@ -133,11 +134,12 @@ describe('a turn', () => {
   })
 
   it('tells the agent where the member finds the preview, when the site names one, so it never says it can’t send it', () => {
-    const [intro, own, reader, ...limits] = systemPrompt(SITE).split('\n\n')
+    const [intro, own, reader, others, ...limits] = systemPrompt(SITE).split('\n\n')
     expect(systemPrompt({ ...SITE, previewHost: 'www-preview.example.workers.dev' }).split('\n\n')).toEqual([
       intro,
       own,
       reader,
+      others,
       "make-it-so gives the member a preview of the site with your changes, which updates a few minutes after each change: a Preview link on the session's page, and at the end of each email reply. When they ask for a link or to see the change, point them to it; don't say you can't send one.",
       ...limits,
     ])

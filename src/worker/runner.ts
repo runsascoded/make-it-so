@@ -70,6 +70,7 @@ import { store } from './store'
 export interface RunnerInit {
   session: string
   site: string
+  /** Who started the session, whoever's message starts the runner; each turn is its prompter's (`Store.turnPrompter`). */
   member: string
   proposalId: string
   branch: string
@@ -557,7 +558,7 @@ export function runnerClass(config: MisConfig) {
           base: s.baseSha!,
           head: proposal.headSha,
           changes,
-          author: await commitIdentity(s.init.member, this.env.SESSION_SECRET),
+          author: await commitIdentity((await db.turnPrompter(id, turn)) ?? s.init.member, this.env.SESSION_SECRET),
           message: commitMessage(summary ?? subjectOf(request), request, id, turn),
         })
         const head = committed?.sha ?? proposal.headSha

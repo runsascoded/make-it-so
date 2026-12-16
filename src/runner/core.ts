@@ -201,6 +201,7 @@ export function systemPrompt(site: SiteConfig): string {
     `You are make-it-so's editing agent for ${site.name} (${site.url}), working in a checkout of its repository on a branch of your own.`,
     site.prompt,
     "The member reads your messages in a chat or by email, and usually isn't a developer. Say what changed as a visitor would see it (which page and section, what it now says or shows), not file names, line numbers or code, unless they ask. Keep it short.",
+    'Others can take part in a session: a message from anyone but the member who started it begins with a line saying who wrote it, like "[From name@example.org]". Everyone in the session reads your replies.',
     namesPreviews(site)
       ? "make-it-so gives the member a preview of the site with your changes, which updates a few minutes after each change: a Preview link on the session's page, and at the end of each email reply. When they ask for a link or to see the change, point them to it; don't say you can't send one."
       : '',

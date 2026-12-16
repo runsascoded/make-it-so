@@ -64,9 +64,12 @@ export interface EmailThread {
 export type HoldDecision = 'thread' | 'sender' | 'reject'
 
 /**
- * A reply on an open email thread that waits for an admin, because Cloudflare couldn't verify its `From:`: the
- * message it would be, if used.
+ * Why an emailed reply waits for an admin: Cloudflare couldn't verify its `From:`, its sender may not prompt the
+ * session (`sessions.prompters`), or they aren't part of it.
  */
+export type HoldReason = 'unverified' | 'not-a-prompter' | 'not-a-participant'
+
+/** A reply on an email thread that waits for an admin (`HoldReason`): the message it would be, if used. */
 export interface HeldReply {
   id: string
   sessionId: string
@@ -75,7 +78,21 @@ export interface HeldReply {
   text: string
   attachments: Attachment[]
   status: 'held' | 'used' | 'discarded'
+  reason: HoldReason
   createdAt: number
+}
+
+/**
+ * Someone taking part in a session (`specs/session-participants.md`): its starter; by `email`, the sender of a
+ * message on its thread that ran and everyone they copied; or someone added on its page (`web`). They see it, and
+ * its email replies copy them.
+ */
+export interface Participant {
+  email: string
+  via: 'starter' | 'email' | 'web'
+  /** Who copied or added them; null for the starter. */
+  addedBy: string | null
+  addedAt: number
 }
 
 export type ReplyDecision = 'use' | 'discard'

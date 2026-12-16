@@ -2,7 +2,7 @@
 import { d1Allowlist } from '@open-athena/auth/d1'
 import { applyD1Migrations } from 'cloudflare:test'
 import { env as testEnv } from 'cloudflare:workers'
-import { beforeAll, describe, expect, it, vi } from 'vitest'
+import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { MockInstance } from 'vitest'
 import { base64 } from '../src/base64'
 import { addressed, parseEmail, screen, senderVerified, stripQuoted } from '../src/email/inbound'
@@ -40,6 +40,9 @@ interface Raw {
   inReplyTo?: string
   references?: string
   auth?: string | null
+  /** `To:`, the site's address by default. */
+  to?: string
+  cc?: string
   headers?: string[]
   files?: { name: string; type: string; data: Uint8Array }[]
 }
@@ -49,7 +52,8 @@ function raw(o: Raw): Uint8Array {
   const head = [
     ...(o.auth === null ? [] : [`Authentication-Results: ${o.auth ?? pass(o.from ?? ED)}`]),
     `From: Ed Example <${o.from ?? ED}>`,
-    `To: ${SITE}`,
+    `To: ${o.to ?? SITE}`,
+    ...(o.cc ? [`Cc: ${o.cc}`] : []),
     `Subject: ${o.subject ?? 'Add the cleanup to the events page'}`,
     `Message-ID: <${o.messageId}>`,
     ...(o.inReplyTo ? [`In-Reply-To: <${o.inReplyTo}>`] : []),
@@ -82,6 +86,12 @@ beforeAll(async () => {
   for (const email of [ED, FLO]) await allow.put({ email, scopes: ['www:propose'], source: 'manual', note: null, addedBy: null, updatedAt: 0 })
 })
 
+// Each test starts from no sessions, so one's holds don't count against the next's daily cap.
+beforeEach(async () => {
+  const tables = ['uploads', 'usage', 'proposal_events', 'journal', 'email_held_replies', 'email_messages', 'email_threads', 'session_participants', 'sessions', 'proposals']
+  await env.DB.batch(tables.map(t => env.DB.prepare(`DELETE FROM ${t}`)))
+})
+
 describe('parseEmail', () => {
   it("reads a message's addresses, threading, text and files, and believes only Cloudflare's DMARC verdict", async () => {
     const e = await parseEmail(
@@ -91,12 +101,15 @@ describe('parseEmail', () => {
         references: '<m1@example.org>\r\n <r1.mis@mis.example.org>',
         subject: 'Re: Add the cleanup',
         body: 'Make it 11.',
+        cc: '"Sean S." <Sean@Example.com>, flo@example.org',
         files: [{ name: 'cleanup.png', type: 'image/png', data: PNG }],
       }),
     )
     expect(e).toEqual({
       messageId: 'm2@example.org',
       from: ED,
+      to: [SITE],
+      cc: ['sean@example.com', FLO],
       subject: 'Re: Add the cleanup',
       text: 'Make it 11.',
       inReplyTo: 'r1.mis@mis.example.org',
@@ -223,6 +236,8 @@ describe('screen', () => {
   const e = (o: Partial<Inbound>): Inbound => ({
     messageId: 'm@example.org',
     from: ED,
+    to: [SITE],
+    cc: [],
     subject: 'Hi',
     text: 'Add the cleanup.',
     inReplyTo: null,
@@ -270,7 +285,7 @@ describe('screen', () => {
 })
 
 /** The handler, with runs, mail and admins' pings recorded. */
-function handler() {
+function handler(config = TEST_CONFIG) {
   const runs: RunnerInit[] = []
   const sent: Outgoing[] = []
   const pings: string[] = []
@@ -279,7 +294,7 @@ function handler() {
     send: async (m: Outgoing) => (sent.push(m), m.messageId),
     notify: async (text: string) => void pings.push(text),
   }
-  const receive = (r: Raw, to = SITE) => handleEmail({ to, raw: raw(r) }, env, TEST_CONFIG, deps)
+  const receive = (r: Raw, to = SITE) => handleEmail({ to, raw: raw(r) }, env, config, deps)
   return { runs, sent, pings, receive, run: deps.run }
 }
 
@@ -321,12 +336,11 @@ describe('handleEmail', () => {
     ])
   })
 
-  it("drops automated mail, other members' replies and mail to no site's address, without replying", async () => {
+  it("drops automated mail and mail to no site's address, without replying", async () => {
     const { runs, sent, pings, receive } = handler()
     await receive({ messageId: 'b1@example.org' })
     const id = runs[0].session
     await receive({ messageId: 'b4@example.org', headers: ['List-Id: <board.example.org>'] })
-    await receive({ messageId: 'b6@example.org', from: FLO, body: 'Me too.' }, `www+${id}@mis.example.org`)
     await receive({ messageId: 'b7@example.org' }, 'events@mis.example.org')
     expect([runs.length, sent, pings, await userTexts(id)]).toEqual([1, [], [], ['Add the cleanup to the events page\n\nSaturday the 14th at 10, at the Sixth Street end.']])
   })
@@ -453,7 +467,7 @@ describe('decideHold', () => {
       // The unverified reply waits for an admin.
       [
         ['accepted', 'admin@example.org', { decision: 'thread' }],
-        ['reply-held', null, null],
+        ['reply-held', null, { reason: 'unverified' }],
       ],
       `Unverified reply held on www, claiming to be from \`volunteer@example.com\`, on \`Cleanup photos\`. Use it or discard it: https://mis.example.org/s/www/sessions/${id}`,
       'held',
@@ -521,12 +535,12 @@ describe('held replies', () => {
     const [held] = await db.heldReplies(id)
     const attachments = [{ id: held.attachments[0]?.id, name: 'map.png', type: 'image/png', size: PNG.length }]
     expect([emailLogs(log), runs.length, sent, pings, await userTexts(id), await db.heldReplies(id)]).toEqual([
-      [{ email: 'held', site: 'www', session: id, reply: true, verified: false, auth }, { email: 'duplicate', site: 'www' }],
+      [{ email: 'held', site: 'www', session: id, reply: true, reason: 'unverified', verified: false, auth }, { email: 'duplicate', site: 'www' }],
       1,
       [],
       [`Unverified reply held on www, claiming to be from \`${ED}\`, on \`Add the cleanup to the events page\`. Use it or discard it: https://mis.example.org/s/www/sessions/${id}`],
       [first],
-      [{ id: held.id, sessionId: id, sender: ED, text: 'Make it 11.', attachments, status: 'held', createdAt: held.createdAt }],
+      [{ id: held.id, sessionId: id, sender: ED, text: 'Make it 11.', attachments, status: 'held', reason: 'unverified', createdAt: held.createdAt }],
     ])
     log.mockRestore()
     // Its file is the session's, so admins can look at it before deciding.
@@ -664,5 +678,154 @@ describe('held threads a day', () => {
     const id = member.runs[0].session
     await member.receive({ messageId: 'cap-reply@example.org', body: 'Make it 11.', auth: null }, `www+${id}@mis.example.org`)
     expect([member.runs.length, member.pings, await store(env.DB).heldReplies(id)]).toEqual([1, [], []])
+  })
+})
+
+describe('participants', () => {
+  const MEMBERS = { ...TEST_CONFIG, sessions: { prompters: 'members' as const } }
+  /** Not a member. */
+  const SEAN = 'sean@example.com'
+  /** Never copied on anything. */
+  const PAT = 'pat@example.com'
+  const people = async (id: string) => (await store(env.DB).participants(id)).map(p => [p.email, p.via, p.addedBy])
+  const url = (id: string) => `https://mis.example.org/s/www/sessions/${id}`
+  const waiting = (why: string) => `make-it-so got your message, but ${why}, so it's waiting for an admin of www to use it or set it aside. (make-it-so, for www)`
+  const SUBJECT = '`Add the cleanup to the events page`'
+
+  it("brings a running message's sender and everyone it copied into the session, but not make-it-so's own addresses or robots, nor more than 10", async () => {
+    const { runs, receive } = handler(MEMBERS)
+    await receive({ messageId: 'p1@example.org', cc: `Sean <Sean@Example.com>, ${FLO}, signin@mis.example.org, noreply@example.com` })
+    await receive({ messageId: 'p2@example.org', subject: 'Another', cc: Array.from({ length: 12 }, (_, i) => `v${i}@example.com`).join(', ') })
+    const [id, other] = runs.map(r => r.session)
+    expect([await people(id), (await people(other)).map(([email]) => email)]).toEqual([
+      [
+        [ED, 'starter', null],
+        [SEAN, 'email', ED],
+        [FLO, 'email', ED],
+      ],
+      [ED, ...Array.from({ length: 9 }, (_, i) => `v${i}@example.com`)],
+    ])
+  })
+
+  it("runs a copied member's reply-all as their turn under the members policy, and answers them, copying everyone else", async () => {
+    const { runs, sent, pings, receive } = handler(MEMBERS)
+    const db = store(env.DB)
+    await receive({ messageId: 'q1@example.org', cc: `${FLO}, ${SEAN}` })
+    const id = runs[0].session
+    // The agent took the first turn, so the reply starts the next.
+    await db.claimTurn(id, 1)
+    await receive({ messageId: 'q2@example.org', from: FLO, body: 'Make it 11.', cc: `${ED}, ${SEAN}`, references: '<q1@example.org>' }, `www+${id}@mis.example.org`)
+    const turn2 = await db.claimTurn(id, 2)
+    await db.appendBlocks(id, 2, turn2!.nextSeq, [{ kind: 'agent', body: { text: 'It now says 11.' } }])
+    const replies: Outgoing[] = []
+    await replyToTurn(env, MEMBERS, id, 2, async m => (replies.push(m), m.messageId))
+    expect([
+      runs.map(r => r.member),
+      sent,
+      pings,
+      turn2!.content,
+      await db.turnPrompter(id, 2),
+      replies.map(m => [m.to, m.cc]),
+      (await db.journal(id)).at(-1)!.body,
+    ]).toEqual([
+      // The runner stays its starter's; the turn is Flo's.
+      [ED, ED],
+      [],
+      [],
+      // The agent is told who wrote it.
+      [
+        { type: 'text', text: `[From ${FLO}]` },
+        { type: 'text', text: 'Make it 11.' },
+      ],
+      FLO,
+      [[FLO, [ED, SEAN]]],
+      { text: `Emailed this turn's reply to ${FLO}, copying ${ED}, ${SEAN}.`, status: 'done' },
+    ])
+  })
+
+  it("holds a copied member's reply under the starter policy, telling them and the admins; nothing runs", async () => {
+    const { runs, sent, pings, receive } = handler()
+    const db = store(env.DB)
+    await receive({ messageId: 'r1@example.org', cc: FLO })
+    const id = runs[0].session
+    await receive({ messageId: 'r2@example.org', from: FLO, body: 'Make it 11.', references: '<r1@example.org>' }, `www+${id}@mis.example.org`)
+    expect([runs.length, sent.map(m => ({ ...m, messageId: '<id>' })), pings, (await db.heldReplies(id)).map(h => [h.sender, h.reason])]).toEqual([
+      1,
+      [
+        {
+          from: '"www" <www@mis.example.org>',
+          to: FLO,
+          subject: 'Re: Add the cleanup to the events page',
+          text: waiting('only the member who started this request can ask for changes to it'),
+          replyTo: `www+${id}@mis.example.org`,
+          messageId: '<id>',
+          inReplyTo: 'r2@example.org',
+          references: ['r1@example.org', 'r2@example.org'],
+        },
+      ],
+      [`Reply held on www from \`${FLO}\`, who may not prompt its session, on ${SUBJECT}. Use it or discard it: ${url(id)}`],
+      [[FLO, 'not-a-prompter']],
+    ])
+  })
+
+  it("holds a copied non-member's reply and a stranger's, bringing no one in; an unverified one gets no answer; an admin who uses one brings its sender in", async () => {
+    const { runs, sent, pings, receive, run } = handler(MEMBERS)
+    const db = store(env.DB)
+    await receive({ messageId: 's1@example.org', cc: SEAN })
+    const id = runs[0].session
+    const to = `www+${id}@mis.example.org`
+    await receive({ messageId: 's2@example.org', from: SEAN, body: 'Use the new render.', cc: 'friend@example.com' }, to)
+    await receive({ messageId: 's3@example.org', from: PAT, body: 'Me too.', cc: 'friend@example.com' }, to)
+    await receive({ messageId: 's4@example.org', from: PAT, body: 'Again.', auth: null }, to)
+    expect([runs.length, sent.map(m => [m.to, m.text]), pings, (await db.heldReplies(id)).map(h => [h.sender, h.reason]), await people(id)]).toEqual([
+      1,
+      [
+        [SEAN, waiting("you aren't a member of www")],
+        [PAT, waiting("you aren't part of this request yet (anyone on it can add you)")],
+      ],
+      [
+        `Reply held on www from \`${SEAN}\`, who may not prompt its session, on ${SUBJECT}. Use it or discard it: ${url(id)}`,
+        `Reply held on www from \`${PAT}\`, who isn't part of its session, on ${SUBJECT}. Use it or discard it: ${url(id)}`,
+        `Unverified reply held on www, claiming to be from \`${PAT}\`, on ${SUBJECT}. Use it or discard it: ${url(id)}`,
+      ],
+      [
+        [SEAN, 'not-a-prompter'],
+        [PAT, 'not-a-participant'],
+        [PAT, 'unverified'],
+      ],
+      [
+        [ED, 'starter', null],
+        [SEAN, 'email', ED],
+      ],
+    ])
+    const [, pat] = await db.heldReplies(id)
+    expect([await decideReply(env, run, { site: 'www', sessionId: id, replyId: pat.id, decision: 'use', admin: 'admin@example.org' }), await people(id)]).toEqual([
+      { ok: true },
+      [
+        [ED, 'starter', null],
+        [SEAN, 'email', ED],
+        [PAT, 'email', 'admin@example.org'],
+      ],
+    ])
+  })
+
+  it('holds anyone but its starter on a held thread, and uses none of it before an admin decides on the thread', async () => {
+    const { runs, receive, run } = handler(MEMBERS)
+    const db = store(env.DB)
+    await receive({ messageId: 'h1@example.org', from: SEAN, subject: 'Website collaboration', body: 'Here are the markups.', cc: FLO })
+    const id = await sessionOf('h1@example.org')
+    await receive({ messageId: 'h2@example.org', from: FLO, body: 'Looks good.' }, `www+${id}@mis.example.org`)
+    const [held] = await db.heldReplies(id)
+    expect([
+      runs.length,
+      [held.sender, held.reason],
+      await people(id),
+      await decideReply(env, run, { site: 'www', sessionId: id, replyId: held.id, decision: 'use', admin: 'admin@example.org' }),
+    ]).toEqual([
+      0,
+      [FLO, 'not-a-participant'],
+      [[SEAN, 'starter', null]],
+      { ok: false, status: 409, error: "decide on the emailed request first: its agent hasn't started" },
+    ])
   })
 })

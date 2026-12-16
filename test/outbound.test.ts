@@ -30,7 +30,7 @@ beforeAll(async () => {
 })
 
 beforeEach(async () => {
-  await testEnv.DB.batch(['usage', 'proposal_events', 'journal', 'sessions', 'proposals'].map(t => testEnv.DB.prepare(`DELETE FROM ${t}`)))
+  await testEnv.DB.batch(['usage', 'proposal_events', 'journal', 'session_participants', 'sessions', 'proposals'].map(t => testEnv.DB.prepare(`DELETE FROM ${t}`)))
   const created = await store(testEnv.DB).createSession({ site: 'www', viewer: { email: ME, publisher: false }, title: null, prompt: null })
   session = created.session.id
   // Three turns taken, and a message for the next waiting: usage goes against turn 3.
@@ -88,11 +88,11 @@ const usageRows = async () =>
     ).all()
   ).results
 
-const addSpend = (microUsd: number, ageS: number, onSite = 'www') =>
+const addSpend = (microUsd: number, ageS: number, onSite = 'www', member = ME) =>
   testEnv.DB.prepare(
     `INSERT INTO usage (member, site, session_id, turn, created_at, model, cost_microusd) VALUES (?, ?, ?, 1, ?, 'claude-opus-5-5', ?)`,
   )
-    .bind(ME, onSite, session, Math.floor(Date.now() / 1000) - ageS, microUsd)
+    .bind(member, onSite, session, Math.floor(Date.now() / 1000) - ageS, microUsd)
     .run()
 
 const BODY = JSON.stringify({ model: 'claude-opus-5-5', max_tokens: 1024, messages: [{ role: 'user', content: 'hi' }] })
@@ -212,6 +212,29 @@ describe('model calls', () => {
         },
       },
       [],
+    ])
+  })
+
+  it("charge a turn someone else in the session prompted to them: their budget is checked, and their use recorded", async () => {
+    const FLO = 'flo@example.org'
+    const db = store(testEnv.DB)
+    await db.claimTurn(session, 4)
+    await db.addMessage(session, FLO, 'Make it 11')
+    await db.claimTurn(session, 5)
+    // The sandbox's member is over budget, but this turn is Flo's.
+    await addSpend(5_000_000, 60)
+    const ok = await run('model', messages(), { env: { ANTHROPIC_API_KEY: 'k' }, reply: jsonReply(MESSAGE) })
+    await addSpend(1_000_000, 60, 'www', FLO)
+    const over = await run('model', messages(), { env: { ANTHROPIC_API_KEY: 'k' } })
+    expect([ok.res.status, (await usageRows()).map(r => [r.member, r.turn]), over.res.status, JSON.parse(over.text).error.message]).toEqual([
+      200,
+      [
+        [ME, 1],
+        [FLO, 5],
+        [FLO, 1],
+      ],
+      429,
+      `make-it-so: ${FLO} has used this site's model budget ($1 per 24 hours); it frees up as earlier use ages out`,
     ])
   })
 

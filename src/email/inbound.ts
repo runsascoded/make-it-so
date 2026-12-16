@@ -18,6 +18,9 @@ export interface Inbound {
   messageId: string | null
   /** The `From:` address, lowercase. Not identity by itself: see `verified`. */
   from: string
+  /** `To:` and `Cc:` addresses, lowercase: whom the sender copied, who join its session if it runs. */
+  to: string[]
+  cc: string[]
   subject: string
   text: string
   inReplyTo: string | null
@@ -38,6 +41,9 @@ export const CLOUDFLARE_MX = 'mx.cloudflare.net'
 const bare = (id: string) => id.trim().replace(/^<|>$/g, '').trim()
 const ids = (v: string | undefined) => (v ? (v.match(/<[^<>\s]+>/g) ?? v.split(/\s+/)).map(bare).filter(Boolean) : [])
 const firstAddress = (a: Address | undefined): string => (a && 'address' in a && a.address ? a.address.toLowerCase() : '')
+/** Every address in a header, groups' members included, lowercase. */
+const allAddresses = (list: Address[] | undefined): string[] =>
+  (list ?? []).flatMap(a => ('group' in a && a.group ? a.group : [a])).flatMap(a => ('address' in a && a.address ? [a.address.toLowerCase()] : []))
 
 /** Text from an HTML-only message: its paragraphs and line breaks, without tags. */
 function htmlText(html: string): string {
@@ -79,6 +85,8 @@ export async function parseEmail(raw: ArrayBuffer | Uint8Array): Promise<Inbound
   return {
     messageId: m.messageId ? bare(m.messageId) : null,
     from,
+    to: allAddresses(m.to),
+    cc: allAddresses(m.cc),
     subject: (m.subject ?? '').trim(),
     text: (m.text ?? (m.html ? htmlText(m.html) : '')).replace(/\r\n/g, '\n'),
     inReplyTo: ids(m.inReplyTo)[0] ?? null,
@@ -158,6 +166,8 @@ export function stripQuoted(body: string): string {
 
 /** Addresses that never represent a person asking for something. */
 const ROBOTS = /^(no-?reply|donotreply|mailer-daemon|postmaster|bounces?)(\+|@|$)/i
+
+export const isRobot = (address: string) => ROBOTS.test(address)
 
 export type DropReason = 'automated' | 'empty' | 'own'
 

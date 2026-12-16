@@ -5,9 +5,9 @@ import remarkGfm from 'remark-gfm'
 import { journalItems } from '../journal'
 import type { Steps } from '../journal'
 import { linkParts } from '../links'
-import type { Block, EmailThread, HeldReply, ProposalEvent, Session } from '../types'
+import type { Block, EmailThread, HeldReply, HoldReason, Participant, ProposalEvent, Session } from '../types'
 import type { Attachment } from '../uploads'
-import { ApiError, useDecideHold, useDecideReply, useRunSession, useSendMessage, useSession, useStopTurn } from './api'
+import { ApiError, useAddParticipant, useDecideHold, useDecideReply, useRemoveParticipant, useRunSession, useSendMessage, useSession, useStopTurn } from './api'
 import { AttachButton, AttachmentList, PendingAttachments, useAttachments } from './Attach'
 import { NotFound } from './App'
 import { eventDetail } from './format'
@@ -26,9 +26,11 @@ const EVENT_LABEL: Record<string, string> = {
   held: 'Email held for an admin',
   accepted: 'Emailed request accepted',
   rejected: 'Emailed request rejected',
-  'reply-held': "Emailed reply held for an admin: its sender's address wasn't verified",
+  'reply-held': 'Emailed reply held for an admin',
   'reply-used': 'Held reply used',
   'reply-discarded': 'Held reply discarded',
+  'participant-added': 'Added to the session',
+  'participant-removed': 'Removed from the session',
 }
 
 /** The agent's messages: Markdown (GitHub's flavor, no raw HTML), its links opening in a new tab. */
@@ -185,7 +187,7 @@ function Controls({ site, session, journal }: { site: string; session: Session; 
   )
 }
 
-/** Stops the turn the agent is on, for whoever started the session, or an admin. */
+/** Stops the turn the agent is on, for whoever may prompt the session. */
 function StopControl({ site, id, turn }: { site: string; id: string; turn: number }) {
   const stop = useStopTurn(site, id)
   // Until the page sees the turn end: a later turn's button is live again.
@@ -232,9 +234,16 @@ function HeldControls({ site, session, email }: { site: string; session: Session
   )
 }
 
+/** Who a held reply is from, and why it waits (`HoldReason`). */
+const HELD_FROM: Record<HoldReason, (sender: string) => string> = {
+  unverified: sender => `Claiming to be from ${sender}: Cloudflare couldn't verify it came from there`,
+  'not-a-prompter': sender => `From ${sender}, who may not prompt this session`,
+  'not-a-participant': sender => `From ${sender}, who isn't part of this session`,
+}
+
 /**
- * Emailed replies held because Cloudflare couldn't verify their sender, for an admin to judge: anyone could have
- * written them. Only a reply that's used reaches the chat and the agent.
+ * Emailed replies that couldn't run, for an admin to judge (`HoldReason`). Only a reply that's used reaches the
+ * chat and the agent.
  */
 function HeldReplies({ site, id, replies }: { site: string; id: string; replies: HeldReply[] }) {
   const decide = useDecideReply(site, id)
@@ -242,14 +251,13 @@ function HeldReplies({ site, id, replies }: { site: string; id: string; replies:
   return (
     <div className="panel held">
       <p className="muted">
-        {one ? 'An emailed reply is' : `${replies.length} emailed replies are`} held: Cloudflare couldn't verify that {one ? 'it' : 'they'} came from the address
-        given. The agent hasn't seen {one ? 'it' : 'them'}.
+        {one ? 'An emailed reply is' : `${replies.length} emailed replies are`} held for an admin. The agent hasn't seen {one ? 'it' : 'them'}.
       </p>
       <ol className="journal">
         {replies.map(r => (
           <li key={r.id} className="block user">
             <div className="meta muted">
-              Claiming to be from {r.sender} · <When t={r.createdAt} />
+              {HELD_FROM[r.reason](r.sender)} · <When t={r.createdAt} />
             </div>
             {r.text && <div className="text">{r.text}</div>}
             {r.attachments.length ? <AttachmentList site={site} attachments={r.attachments} /> : null}
@@ -259,7 +267,7 @@ function HeldReplies({ site, id, replies }: { site: string; id: string; replies:
                   Use it
                 </button>
               </Tip>
-              <Tip content="Drop it. The sender hears nothing.">
+              <Tip content="Drop it. Nothing more is sent to its sender.">
                 <button type="button" className="button danger" disabled={decide.isPending} onClick={() => decide.mutate({ reply: r.id, decision: 'discard' })}>
                   Discard
                 </button>
@@ -273,12 +281,78 @@ function HeldReplies({ site, id, replies }: { site: string; id: string; replies:
   )
 }
 
+/** How someone came to be in a session. */
+function joined(p: Participant): string {
+  if (p.via === 'starter') return 'started it'
+  if (p.addedBy === p.email) return p.via === 'email' ? 'joined by email' : 'joined'
+  return `added by ${p.addedBy}${p.via === 'email' ? ', by email' : ''}`
+}
+
+/**
+ * The session's people (`specs/session-participants.md`): who sees it and gets its email replies, and who may
+ * prompt it. Whoever may prompt adds people; an admin removes anyone, a prompter anyone but its starter, and
+ * anyone themselves.
+ */
+function People({ site, session, people, canPrompt, me, admin }: {
+  site: string
+  session: Session
+  people: (Participant & { canPrompt: boolean })[]
+  canPrompt: boolean
+  me: string
+  admin: boolean
+}) {
+  const add = useAddParticipant(site, session.id)
+  const remove = useRemoveParticipant(site, session.id)
+  const [email, setEmail] = useState('')
+  const removable = (p: Participant) => admin || (p.email !== session.createdBy && (p.email === me || canPrompt))
+  const submit = (e: FormEvent) => {
+    e.preventDefault()
+    add.mutate(email.trim(), { onSuccess: () => setEmail('') })
+  }
+  return (
+    <div className="panel stack">
+      <ul className="people">
+        {people.map(p => (
+          <li key={p.email} className="row wrap">
+            <span>{p.email}</span>
+            <span className="muted">{joined(p)}</span>
+            {p.canPrompt && (
+              <Tip content="Can ask the agent for changes here, on this page or by replying to its email.">
+                <span className="chip">can prompt</span>
+              </Tip>
+            )}
+            {removable(p) && (
+              <button type="button" className="button link" disabled={remove.isPending} onClick={() => remove.mutate(p.email)}>
+                {p.email === me ? 'Leave' : 'Remove'}
+              </button>
+            )}
+          </li>
+        ))}
+      </ul>
+      {canPrompt && (
+        <form className="row" onSubmit={submit}>
+          <input
+            className="input"
+            type="email"
+            placeholder="Add someone by email: they'll see this session and get its email replies"
+            value={email}
+            onChange={e => setEmail(e.target.value)}
+          />
+          <button className="button" type="submit" disabled={add.isPending || !email.trim()}>
+            {add.isPending ? 'Adding…' : 'Add'}
+          </button>
+        </form>
+      )}
+      {(add.error ?? remove.error) && <span className="error">{(add.error ?? remove.error)!.message}</span>}
+    </div>
+  )
+}
+
 export function SessionPage({ site, id, me, admin }: { site: string; id: string; me: string; admin: boolean }) {
   const detail = useSession(site, id)
   if (detail.error) return detail.error instanceof ApiError && detail.error.status === 404 ? <NotFound /> : <p className="error">{detail.error.message}</p>
   if (!detail.data) return null
-  const { site: s, session, proposal, journal, events, usage, email, heldReplies } = detail.data
-  const mine = session.createdBy === me
+  const { site: s, session, proposal, journal, events, usage, email, heldReplies, participants, canPrompt } = detail.data
   const pr = prOf(events)
   return (
     <section>
@@ -334,10 +408,13 @@ export function SessionPage({ site, id, me, admin }: { site: string; id: string;
       {session.attentionMessage && session.lifecycle !== 'error' && (
         <p className={session.attention === 'blocked' ? 'error' : 'muted'}>{session.attentionMessage}</p>
       )}
-      {session.activeTurn !== null && (mine || admin) && <StopControl site={site} id={session.id} turn={session.activeTurn} />}
+      {session.activeTurn !== null && canPrompt && <StopControl site={site} id={session.id} turn={session.activeTurn} />}
       {email?.status === 'held' && admin && <HeldControls site={site} session={session} email={email} />}
       {admin && heldReplies.length > 0 && <HeldReplies site={site} id={session.id} replies={heldReplies} />}
-      {mine && !FINISHED.includes(session.lifecycle) && (!email || email.status === 'open') && <Controls site={site} session={session} journal={journal} />}
+      {canPrompt && !FINISHED.includes(session.lifecycle) && (!email || email.status === 'open') && <Controls site={site} session={session} journal={journal} />}
+
+      <h2>People</h2>
+      <People site={site} session={session} people={participants} canPrompt={canPrompt} me={me} admin={admin} />
 
       <h2>History</h2>
       <ol className="events">

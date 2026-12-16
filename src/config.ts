@@ -76,6 +76,13 @@ export interface LoginHost {
   name: string
 }
 
+/**
+ * Who may start an agent turn in a session (`specs/session-participants.md`). `starter`: the member who started it.
+ * `members`: also any of its participants with a role on the site. Admins may in any session they can see.
+ */
+export type Prompters = 'starter' | 'members'
+export const PROMPTERS: readonly Prompters[] = ['starter', 'members']
+
 export interface MisConfig {
   org: string
   /** The controller's own URL, for links in the email it sends. */
@@ -85,6 +92,7 @@ export interface MisConfig {
   /** Absent: the controller signs members in itself, with emailed codes. */
   loginHost: LoginHost | null
   sites: Record<string, SiteConfig>
+  sessions: { prompters: Prompters }
 }
 
 export const DEFAULT_MODEL = 'claude-opus-5-5'
@@ -273,7 +281,7 @@ function site(c: Checker, raw: unknown, path: string): SiteConfig | undefined {
 export function validateConfig(raw: unknown): MisConfig {
   const c = new Checker()
   if (!isObj(raw)) throw new ConfigError(['(root): expected an object'])
-  c.keys(raw, '(root)', ['$schema', 'org', 'url', 'admins', 'loginHost', 'sites'])
+  c.keys(raw, '(root)', ['$schema', 'org', 'url', 'admins', 'loginHost', 'sites', 'sessions'])
   const org = c.str(raw, 'org', '(root)')
   const url = raw.url === undefined ? null : c.url(raw, 'url', '(root)')?.replace(/\/+$/, '')
   const admins = c.strs(raw, 'admins', '(root)', EMAIL)?.map(a => a.toLowerCase())
@@ -287,6 +295,18 @@ export function validateConfig(raw: unknown): MisConfig {
       const clientId = c.str(lh, 'clientId', 'loginHost')
       const name = c.str(lh, 'name', 'loginHost')
       if (issuer && clientId && name) loginHost = { issuer: issuer.replace(/\/+$/, ''), clientId, name }
+    }
+  }
+
+  let prompters: Prompters = 'starter'
+  if (raw.sessions !== undefined) {
+    const sr = c.obj(raw, 'sessions', '(root)')
+    if (sr) {
+      c.keys(sr, 'sessions', ['prompters'])
+      if (sr.prompters !== undefined) {
+        if (PROMPTERS.includes(sr.prompters as Prompters)) prompters = sr.prompters as Prompters
+        else c.fail('sessions.prompters', `expected one of ${PROMPTERS.join(', ')}`)
+      }
     }
   }
 
@@ -314,7 +334,7 @@ export function validateConfig(raw: unknown): MisConfig {
   if (addresses.size && url === null) c.fail('url', "required when a site takes email: replies link to the session's page")
 
   if (c.problems.length || !org || !admins || url === undefined) throw new ConfigError(c.problems)
-  return { org, url, admins, loginHost, sites }
+  return { org, url, admins, loginHost, sites, sessions: { prompters } }
 }
 
 /** Parse `make-it-so.jsonc` text (comments and trailing commas allowed), then validate it. */

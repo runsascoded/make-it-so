@@ -64,6 +64,7 @@ describe('parseConfig', () => {
           limits: { proposalsPerDay: 10, usdPerDay: 10 },
         },
       },
+      sessions: { prompters: 'starter' },
     })
   })
 
@@ -71,7 +72,7 @@ describe('parseConfig', () => {
     const { sites, ...rest } = parseConfig(epcConfig)
     const { prompt, ...www } = sites.www
     expect([rest, Object.keys(sites), www, prompt.split('. ')[0]]).toEqual([
-      { org: 'Embankment Preservation Coalition', url: 'https://mis.embankment.org', admins: ['ryan@embankment.org'], loginHost: null },
+      { org: 'Embankment Preservation Coalition', url: 'https://mis.embankment.org', admins: ['ryan@embankment.org'], loginHost: null, sessions: { prompters: 'members' } },
       ['www'],
       {
         name: 'embankment.org',
@@ -100,7 +101,7 @@ describe('parseConfig', () => {
     const { sites, ...rest } = parseConfig(hccsConfig)
     const { prompt, ...www } = sites.www
     expect([rest, Object.keys(sites), www, prompt.split('. ')[0]]).toEqual([
-      { org: 'Hudson County Complete Streets', url: null, admins: ['ryanw@hudcostreets.org'], loginHost: null },
+      { org: 'Hudson County Complete Streets', url: null, admins: ['ryanw@hudcostreets.org'], loginHost: null, sessions: { prompters: 'starter' } },
       ['www'],
       {
         name: 'Hudson County Complete Streets website',
@@ -148,6 +149,7 @@ describe('parseConfig', () => {
         org: '',
         admins: ['not-an-email'],
         extra: 1,
+        sessions: { prompters: 'everyone', cap: 3 },
         sites: {
           Bad_Id: site,
           www: {
@@ -170,6 +172,8 @@ describe('parseConfig', () => {
       '(root).extra: unknown key',
       '(root).org: expected a non-empty string',
       '(root).admins[0]: expected a string matching /^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/',
+      'sessions.cap: unknown key',
+      'sessions.prompters: expected one of starter, members',
       'sites.Bad_Id: site id must match /^[a-z][a-z0-9-]{0,31}$/',
       'sites.www.url: expected an https URL',
       'sites.www.repos.public: must differ from repos.private',

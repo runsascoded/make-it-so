@@ -5,11 +5,12 @@
  */
 import { d1Allowlist } from '@open-athena/auth/d1'
 import type { MisConfig, SiteConfig } from '../config'
-import { addressed, parseEmail, screen } from '../email/inbound'
+import { addressed, isRobot, parseEmail, screen } from '../email/inbound'
+import type { Inbound } from '../email/inbound'
 import { cloudflareMail, consoleMail, newMessageId, replyAddress, replySubject, resendMail, turnReplyText } from '../email/outbound'
 import type { Outgoing, SendMail } from '../email/outbound'
 import { subjectOf } from '../github'
-import type { HoldDecision, ReplyDecision } from '../types'
+import type { EmailThread, HoldDecision, HoldReason, ReplyDecision, Session } from '../types'
 import { can, roleFor, siteScope } from '../scopes'
 import { MAX_ATTACHMENTS, MAX_UPLOAD_BYTES, MAX_UPLOAD_SIZE, UPLOADS_PER_DAY, uploadName, uploadType } from '../uploads'
 import type { Attachment } from '../uploads'
@@ -17,9 +18,11 @@ import { isLoopback } from './auth'
 import type { Env } from './env'
 import { notifierFor, ping, quoted, sessionUrl } from './notify'
 import type { Notify } from './notify'
+import { isOwnAddress, mayPrompt, scopesOf } from './participants'
 import type { RunnerInit } from './runner'
 import { saveUpload } from './files'
 import { store } from './store'
+import type { Store } from './store'
 
 const DAY_S = 86_400
 /** Held threads and replies a site takes a day, before dropping more: each pings the admins, and its files take room. */
@@ -68,9 +71,10 @@ export interface IncomingMail {
  * their `From:` verified) starts a session, and its agent at once. Anyone else's new thread is held for an admin: a
  * session whose agent waits, with no reply to the sender, until an admin runs it or admits the sender
  * (`decideHold`). A reply continues its session (by the plus-address it was sent to, else by `In-Reply-To` /
- * `References`), if it's from the member who started it and verified; on a held thread it joins the held request.
- * An unverified reply on an open thread is held for an admin, who uses it or discards it (`decideReply`). Anything
- * else is dropped without a reply.
+ * `References`) if its sender may prompt it (`mayPrompt`, verified); on a held thread, its starter's joins the held
+ * request. Any other reply is held for an admin, who uses it or discards it (`decideReply`), and a verified sender
+ * hears so (`specs/session-participants.md`). A message that runs brings its sender and everyone it copied into
+ * the session. Automated mail, and mail past the day's cap on holds, is dropped without a reply.
  */
 export async function handleEmail(mail: IncomingMail, env: Env, config: MisConfig, deps: EmailDeps): Promise<void> {
   const route = Object.entries(config.sites).flatMap(([id, site]) => {
@@ -86,7 +90,7 @@ export async function handleEmail(mail: IncomingMail, env: Env, config: MisConfi
   if (!verdict.ok) return log('dropped', { site: siteId, reason: verdict.reason })
   const db = store(env.DB)
   if (e.messageId && (await db.hasEmailMessage(e.messageId))) return log('duplicate', { site: siteId })
-  const scopes = config.admins.includes(e.from) ? ['*'] : await d1Allowlist(env.AUTH_DB).lookup(e.from)
+  const scopes = await scopesOf(env, config, e.from)
   // Anyone can write any `From:`, so unverified mail never runs the agent by itself, even a member's.
   const member = e.verified && !!scopes && can(scopes, siteId, 'propose')
 
@@ -95,19 +99,13 @@ export async function handleEmail(mail: IncomingMail, env: Env, config: MisConfi
   const existing = sessionId ? await db.sessionById(sessionId) : null
   const thread = existing?.site === siteId ? await db.emailThread(existing.id) : null
   const session = thread ? existing : null
-  // Anyone could have sent an unverified reply on an open thread, so it waits for an admin.
-  let holdReply = false
+  // A reply that can't run waits for an admin, with the reason (`HoldReason`); on a held thread, so does all but its starter's.
+  let hold: HoldReason | null = null
   if (session && thread) {
-    // The agent acts for the member who started the session, on their budget, as on the web.
-    if (session.createdBy !== e.from) return log('dropped', { site: siteId, reason: 'not-the-sessions-member' })
     if (thread.status === 'rejected') return log('dropped', { site: siteId, reason: 'rejected' })
-    if (thread.status === 'open') {
-      holdReply = !e.verified
-      // A thread an admin ran for its sender continues for them; otherwise they must still be a member.
-      if (!holdReply && !member && thread.decision !== 'thread') return log('dropped', { site: siteId, reason: 'not-a-member' })
-    }
+    hold = await holdReason(config, db, session, thread, e, scopes)
   }
-  if ((holdReply || (!session && !member)) && (await db.countHeldSince(siteId, Math.floor(Date.now() / 1000) - DAY_S)) >= HELD_PER_DAY)
+  if ((hold || (!session && !member)) && (await db.countHeldSince(siteId, Math.floor(Date.now() / 1000) - DAY_S)) >= HELD_PER_DAY)
     return log('dropped', { site: siteId, reason: 'held-per-day' })
 
   const { taken, notes } = await takeAttachments(env, siteId, e.from, e.attachments)
@@ -120,12 +118,14 @@ export async function handleEmail(mail: IncomingMail, env: Env, config: MisConfi
     .filter(Boolean)
     .join('\n\n')
 
-  if (session && holdReply) {
-    await db.holdReply({ sessionId: session.id, sender: e.from, text, attachments: taken })
+  if (session && thread && hold) {
+    await db.holdReply({ sessionId: session.id, sender: e.from, text, attachments: taken, reason: hold })
     if (e.messageId) await db.addEmailMessage({ messageId: e.messageId, sessionId: session.id, direction: 'in' })
-    await db.addEvent(session.proposalId, session.id, null, 'reply-held', null)
-    await ping(deps.notify, heldReplyNotice(config, siteId, site, session.id, e.from, thread!.subject))
-    return log('held', { site: siteId, session: session.id, reply: true, verified: false, auth: e.authResults })
+    await db.addEvent(session.proposalId, session.id, null, 'reply-held', { reason: hold })
+    await ping(deps.notify, heldReplyNotice(config, siteId, site, session.id, e.from, thread.subject, hold))
+    // Not to an unverified `From:`: it could be anyone's, and the answer would land on them.
+    if (hold !== 'unverified') await acknowledge(deps, db, config, site, session, thread, e, scopes)
+    return log('held', { site: siteId, session: session.id, reply: true, reason: hold, verified: e.verified, ...(e.verified ? {} : { auth: e.authResults }) })
   }
 
   if (session) {
@@ -133,9 +133,10 @@ export async function handleEmail(mail: IncomingMail, env: Env, config: MisConfi
     if (e.messageId) await db.addEmailMessage({ messageId: e.messageId, sessionId: session.id, direction: 'in' })
     // Its agent hasn't started, so the message joins the held request's first turn.
     if (thread?.status === 'held') return log('held', { site: siteId, session: session.id, reply: true })
+    await joinCopied(db, config, session, e)
     const proposal = await db.proposalById(session.proposalId)
     if (!proposal) throw new Error(`session ${session.id} has no proposal ${session.proposalId}`)
-    await deps.run({ session: session.id, site: siteId, member: e.from, proposalId: proposal.id, branch: proposal.branch })
+    await deps.run({ session: session.id, site: siteId, member: session.createdBy, proposalId: proposal.id, branch: proposal.branch })
     return log('continued', { site: siteId, session: session.id })
   }
 
@@ -172,8 +173,73 @@ export async function handleEmail(mail: IncomingMail, env: Env, config: MisConfi
     await ping(deps.notify, heldNotice(config, siteId, site, s.id, e.from, e.verified, subject || subjectOf(text)))
     return log('held', { site: siteId, session: s.id, verified: e.verified, ...(e.verified ? {} : { auth: e.authResults }) })
   }
+  await joinCopied(db, config, s, e)
   await deps.run({ session: s.id, site: siteId, member: e.from, proposalId: proposal.id, branch: proposal.branch })
   log('started', { site: siteId, session: s.id })
+}
+
+/**
+ * Why a reply on a thread waits for an admin, or null if it runs. Its thread held, only its starter's joins the
+ * request an admin will decide on. Otherwise it runs if its sender may prompt (`mayPrompt`; an admin may in any
+ * thread), or started a thread an admin ran for them.
+ */
+async function holdReason(
+  config: MisConfig,
+  db: Store,
+  session: Session,
+  thread: EmailThread,
+  e: Inbound,
+  scopes: string[] | null,
+): Promise<HoldReason | null> {
+  const starter = session.createdBy === e.from
+  if (thread.status === 'held' && starter) return null
+  if (!e.verified) return 'unverified'
+  if (thread.status === 'held') return 'not-a-participant'
+  const people = await db.participants(session.id)
+  if (mayPrompt(config, session, people, e.from, scopes)) return null
+  const participant = people.some(p => p.email === e.from)
+  if (participant && starter && thread.decision === 'thread') return null
+  return participant ? 'not-a-prompter' : 'not-a-participant'
+}
+
+/** A message that runs brings its sender, and everyone it was to or copied, into the session; never make-it-so's own addresses. */
+async function joinCopied(db: Store, config: MisConfig, session: Session, e: Inbound) {
+  const people = [e.from, ...e.to, ...e.cc].filter(a => !isOwnAddress(config, a) && !isRobot(a))
+  for (const email of await db.addParticipants(session.id, people, 'email', e.from))
+    await db.addEvent(session.proposalId, session.id, e.from, 'participant-added', { email, via: 'email' })
+}
+
+/** One line to a verified sender whose reply waits for an admin, so it isn't lost silently. On the thread, to them only. */
+async function acknowledge(
+  deps: EmailDeps,
+  db: Store,
+  config: MisConfig,
+  site: SiteConfig,
+  session: Session,
+  thread: EmailThread,
+  e: Inbound,
+  scopes: string[] | null,
+) {
+  if (!deps.send || !e.messageId) return
+  const isMember = !!scopes && can(scopes, session.site, 'propose')
+  const why = !(await db.participants(session.id)).some(p => p.email === e.from)
+    ? "you aren't part of this request yet (anyone on it can add you)"
+    : !isMember
+      ? `you aren't a member of ${site.name}`
+      : config.sessions.prompters === 'starter'
+        ? 'only the member who started this request can ask for changes to it'
+        : "you can't ask for changes to this request"
+  const messageId = await deps.send({
+    from: sender(site),
+    to: e.from,
+    subject: replySubject(thread.subject),
+    text: `make-it-so got your message, but ${why}, so it's waiting for an admin of ${site.name} to use it or set it aside. (make-it-so, for ${site.name})`,
+    replyTo: replyAddress(site, session.id),
+    messageId: newMessageId(site),
+    inReplyTo: e.messageId,
+    references: [...e.references, e.messageId],
+  })
+  await db.addEmailMessage({ messageId, sessionId: session.id, direction: 'out' })
 }
 
 /** The admins' ping for a held thread: who, verified or not, the subject, and where to decide. Never its text. */
@@ -185,10 +251,15 @@ function heldNotice(config: MisConfig, siteId: string, site: SiteConfig, id: str
   ].join(' ')
 }
 
-/** The admins' ping for a reply on an open thread held because Cloudflare couldn't verify its sender. Never its text. */
-function heldReplyNotice(config: MisConfig, siteId: string, site: SiteConfig, id: string, from: string, subject: string): string {
+/** The admins' ping for a reply held on a thread (`HoldReason`). Never its text. */
+function heldReplyNotice(config: MisConfig, siteId: string, site: SiteConfig, id: string, from: string, subject: string, reason: HoldReason): string {
   const url = sessionUrl(config, siteId, id)
-  return `Unverified reply held on ${site.name}, claiming to be from ${quoted(from)}, on ${quoted(subject)}. ${url ? `Use it or discard it: ${url}` : 'Use it or discard it on its session page.'}`
+  const who = {
+    unverified: `Unverified reply held on ${site.name}, claiming to be from ${quoted(from)}`,
+    'not-a-prompter': `Reply held on ${site.name} from ${quoted(from)}, who may not prompt its session`,
+    'not-a-participant': `Reply held on ${site.name} from ${quoted(from)}, who isn't part of its session`,
+  }[reason]
+  return `${who}, on ${quoted(subject)}. ${url ? `Use it or discard it: ${url}` : 'Use it or discard it on its session page.'}`
 }
 
 export type DecideResult = { ok: true } | { ok: false; status: 400 | 404 | 409; error: string }
@@ -250,7 +321,10 @@ export async function decideReply(
   const [reply, session] = await Promise.all([db.heldReply(o.replyId), db.sessionById(o.sessionId)])
   if (!reply || !session || reply.sessionId !== session.id || session.site !== o.site) return { ok: false, status: 404, error: 'not found' }
   const decided = { ok: false, status: 409, error: 'this reply is not held: an admin has decided on it' } as const
-  if (reply.status !== 'held' || !(await db.decideReply(reply.id, o.decision, o.admin))) return decided
+  if (reply.status !== 'held') return decided
+  if (o.decision === 'use' && (await db.emailThread(session.id))?.status === 'held')
+    return { ok: false, status: 409, error: 'decide on the emailed request first: its agent hasn\'t started' }
+  if (!(await db.decideReply(reply.id, o.decision, o.admin))) return decided
   if (o.decision === 'discard') {
     await db.addEvent(session.proposalId, session.id, o.admin, 'reply-discarded', null)
     log('reply-discarded', { site: o.site, session: session.id })
@@ -258,6 +332,9 @@ export async function decideReply(
   }
   await db.addMessage(session.id, reply.sender, reply.text, reply.attachments)
   await db.addEvent(session.proposalId, session.id, o.admin, 'reply-used', null)
+  // An admin took their message, so its sender is in the conversation now.
+  for (const email of await db.addParticipants(session.id, [reply.sender], 'email', o.admin))
+    await db.addEvent(session.proposalId, session.id, o.admin, 'participant-added', { email, via: 'email' })
   const proposal = await db.proposalById(session.proposalId)
   if (!proposal) throw new Error(`session ${session.id} has no proposal ${session.proposalId}`)
   await run({ session: session.id, site: o.site, member: session.createdBy, proposalId: proposal.id, branch: proposal.branch })
@@ -291,8 +368,9 @@ async function takeAttachments(
 }
 
 /**
- * Email the end of a turn to the member who started the session by email, as a reply on its thread: once per turn,
- * so a retried step doesn't send it twice. Sessions started on the web get none.
+ * Email the end of a turn on a session started by email, as a reply on its thread: to whoever prompted the turn,
+ * copying everyone else in the session. Once per turn, so a retried step doesn't send it twice. Sessions started on
+ * the web get none.
  */
 export async function replyToTurn(env: Env, config: MisConfig, sessionId: string, turn: number, send: SendMail | null): Promise<void> {
   const db = store(env.DB)
@@ -303,14 +381,19 @@ export async function replyToTurn(env: Env, config: MisConfig, sessionId: string
   if (!session || !site?.email) return
   if (!send) throw new Error('this deployment has no way to send email (an `EMAIL` binding, or `RESEND_API_KEY`)')
   if (await db.emailReplied(sessionId, turn)) return
-  const [blocks, proposal, refs] = await Promise.all([
+  const [blocks, proposal, refs, prompter, people] = await Promise.all([
     db.journal(sessionId).then(j => j.filter(b => b.turn === turn)),
     db.proposalById(session.proposalId),
     db.emailMessageIds(sessionId),
+    db.turnPrompter(sessionId, turn),
+    db.participants(sessionId),
   ])
+  const to = prompter ?? thread.member
+  const cc = people.map(p => p.email).filter(p => p !== to)
   const m: Outgoing = {
     from: sender(site),
-    to: thread.member,
+    to,
+    ...(cc.length ? { cc } : {}),
     subject: replySubject(thread.subject),
     text: turnReplyText({
       blocks,
@@ -327,6 +410,6 @@ export async function replyToTurn(env: Env, config: MisConfig, sessionId: string
   await db.addEmailMessage({ messageId, sessionId, direction: 'out', turn })
   // So whoever reads the session sees what the member was sent.
   await db.appendBlocks(sessionId, turn, await db.nextSeq(sessionId, turn), [
-    { kind: 'status', body: { text: `Emailed this turn's reply to ${thread.member}.`, status: 'done' } },
+    { kind: 'status', body: { text: `Emailed this turn's reply to ${to}${cc.length ? `, copying ${cc.join(', ')}` : ''}.`, status: 'done' } },
   ])
 }

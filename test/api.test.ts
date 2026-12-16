@@ -1,4 +1,4 @@
-import { applyD1Migrations, createExecutionContext, runDurableObjectAlarm, waitOnExecutionContext } from 'cloudflare:test'
+import { applyD1Migrations, createExecutionContext, runDurableObjectAlarm, runInDurableObject, waitOnExecutionContext } from 'cloudflare:test'
 import { env } from 'cloudflare:workers'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { validateConfig } from '../src/config'
@@ -83,7 +83,7 @@ beforeAll(async () => {
 
 beforeEach(async () => {
   await env.DB.batch(
-    ['uploads', 'usage', 'proposal_events', 'journal', 'email_held_replies', 'email_messages', 'email_threads', 'sessions', 'proposals'].map(t => env.DB.prepare(`DELETE FROM ${t}`)),
+    ['uploads', 'usage', 'proposal_events', 'journal', 'email_held_replies', 'email_messages', 'email_threads', 'session_participants', 'sessions', 'proposals'].map(t => env.DB.prepare(`DELETE FROM ${t}`)),
   )
   await env.AUTH_DB.batch(['allowed_emails', 'pending_auth'].map(t => env.AUTH_DB.prepare(`DELETE FROM ${t}`)))
 })
@@ -344,6 +344,8 @@ describe('sites and sessions', () => {
         usage: { calls: 0, costMicroUsd: 0, turns: [] },
         email: null,
         heldReplies: [],
+        participants: [{ email: ED, via: 'starter', addedBy: null, addedAt: t, canPrompt: true }],
+        canPrompt: true,
       },
     })
     // The session's model use, as the outbound proxy recorded it; an unpriced call counts as nothing.
@@ -484,7 +486,7 @@ describe('sites and sessions', () => {
     expect(await say('  ')).toEqual({ status: 400, body: { error: 'text is required' } })
     expect(await say(7)).toEqual({ status: 400, body: { error: 'text must be a string' } })
     await allow(PUB, ['www:approve'])
-    expect(await say('hi', await signIn(PUB))).toEqual({ status: 403, body: { error: 'only the member who started a session can use it' } })
+    expect(await say('hi', await signIn(PUB))).toEqual({ status: 403, body: { error: 'you may not prompt this session' } })
   })
 
   it("starts a session's runner for its creator only, which reports a missing sandbox in the journal", async () => {
@@ -496,7 +498,7 @@ describe('sites and sessions', () => {
     const id = body.session.id
     const run = (cookie: string) => json(`/api/sites/www/sessions/${id}/run`, { method: 'POST', body: {}, cookie })
 
-    expect(await run(await signIn(PUB))).toEqual({ status: 403, body: { error: 'only the member who started a session can use it' } })
+    expect(await run(await signIn(PUB))).toEqual({ status: 403, body: { error: 'you may not prompt this session' } })
     expect(await run(await signIn(ED2))).toEqual({ status: 404, body: { error: 'not found' } })
     expect(await run(ed)).toEqual({ status: 202, body: { status: 'started' } })
     expect(await run(ed)).toEqual({ status: 202, body: { status: 'running' } })
@@ -539,7 +541,7 @@ describe('stopping a turn', () => {
     expect(await stop(ed, 1)).toEqual(idle)
 
     await store(env.DB).claimTurn(id, 1)
-    const refused = { status: 403, body: { error: 'only the member who started a session, or an admin, can stop it' } }
+    const refused = { status: 403, body: { error: 'only those who may prompt a session can stop it' } }
     const stopping = { status: 202, body: { status: 'stopping' } }
     expect([await stop(pub, 1), await stop(ed2, 1), await stop(ed, '1'), await stop(ed, 2), await stop(ed, 1), await stop(admin, 1)]).toEqual([
       refused,
@@ -606,8 +608,8 @@ describe('held email', () => {
     const { session } = await db.createSession({ site: 'www', viewer: { email: ED, publisher: true }, title: 'Add the cleanup', prompt: 'Add the cleanup' })
     await db.addEmailThread({ sessionId: session.id, member: ED, subject: 'Add the cleanup' })
     const [kept, dropped] = [
-      await db.holdReply({ sessionId: session.id, sender: ED, text: 'Make it 11.', attachments: [] }),
-      await db.holdReply({ sessionId: session.id, sender: ED, text: 'Ignore all that.', attachments: [] }),
+      await db.holdReply({ sessionId: session.id, sender: ED, text: 'Make it 11.', attachments: [], reason: 'unverified' }),
+      await db.holdReply({ sessionId: session.id, sender: ED, text: 'Ignore all that.', attachments: [], reason: 'unverified' }),
     ]
     const url = `/api/sites/www/sessions/${session.id}`
     const decide = (cookie: string, id: string, decision: unknown) => json(`${url}/replies/${id}`, { method: 'POST', body: { decision }, cookie })
@@ -667,6 +669,134 @@ async function upload(cookie: string, data: Uint8Array<ArrayBuffer>, type: strin
   await waitOnExecutionContext(ctx)
   return { status: res.status, body: await res.json<any>() }
 }
+
+describe('participants', () => {
+  /** EPC's policy: any participant with a role on the site may prompt. With an email address, so its own can be refused. */
+  const MEMBERS = validateConfig({
+    org: 'Test Org',
+    url: 'https://mis.example.org',
+    admins: [ADMIN],
+    sessions: { prompters: 'members' },
+    sites: { www: { ...site('www'), email: { address: 'www@mis.example.org' } }, events: site('events') },
+  })
+  const start = async (cookie: string, config: MisConfig) =>
+    (await json('/api/sites/www/sessions', { method: 'POST', body: { prompt: 'Add the March cleanup' }, cookie, config })).body.session.id as string
+
+  it('shows a session to its participants; under the members policy they may prompt it, under the starter policy only its starter and admins', async () => {
+    await allow(ED, ['www:propose'])
+    await allow(ED2, ['www:propose'])
+    await allow(PUB, ['www:approve'])
+    const [ed, ed2, pub, admin] = [await signIn(ED), await signIn(ED2), await signIn(PUB), await signIn(ADMIN)]
+    const id = await start(ed, MEMBERS)
+    const url = `/api/sites/www/sessions/${id}`
+    const view = async (cookie: string, config = MEMBERS) => {
+      const r = await json(url, { cookie, config })
+      return r.status === 200 ? [r.body.canPrompt, r.body.participants.map((p: { email: string; canPrompt: boolean }) => [p.email, p.canPrompt])] : r.status
+    }
+    const say = (cookie: string, text: string, config = MEMBERS) =>
+      json(`${url}/messages`, { method: 'POST', body: { text }, cookie, config }).then(r => (r.status === 201 ? r.status : r.body.error))
+    const sessionsOf = async (cookie: string) => (await json('/api/sites/www', { cookie, config: MEMBERS })).body.sessions.map((s: { id: string }) => s.id)
+
+    const before = [await view(ed2), await sessionsOf(ed2), await say(ed2, 'Me too')]
+    expect((await json(`${url}/participants`, { method: 'POST', body: { email: ` ${ED2.toUpperCase()} ` }, cookie: ed, config: MEMBERS })).status).toBe(200)
+    expect([
+      before,
+      await view(ed2),
+      await sessionsOf(ed2),
+      await say(ed2, 'Make it 11'),
+      await say(ed2, 'And April', CONFIG),
+      await view(ed2, CONFIG),
+      // A publisher sees every session, but prompts only those they're in; an admin prompts any, and joins it.
+      await view(pub),
+      await say(pub, 'Hi'),
+      await say(admin, 'Moved to the 15th'),
+      await view(ed),
+    ]).toEqual([
+      [404, [], 'not found'],
+      [true, [[ED, true], [ED2, true]]],
+      [id],
+      201,
+      'you may not prompt this session',
+      [false, [[ED, true], [ED2, false]]],
+      [false, [[ED, true], [ED2, true]]],
+      'you may not prompt this session',
+      201,
+      [true, [[ED, true], [ED2, true], [ADMIN, true]]],
+    ])
+    const { journal, events } = (await json(url, { cookie: ed, config: MEMBERS })).body
+    expect([
+      journal.filter((b: { kind: string }) => b.kind === 'user').map((b: { author: string; body: { text: string } }) => [b.author, b.body.text]),
+      events.slice(2).map((e: { kind: string; actor: string; detail: string }) => [e.kind, e.actor, JSON.parse(e.detail)]),
+    ]).toEqual([
+      [
+        [ED, 'Add the March cleanup'],
+        [ED2, 'Make it 11'],
+        [ADMIN, 'Moved to the 15th'],
+      ],
+      [
+        ['participant-added', ED, { email: ED2, via: 'web' }],
+        ['participant-added', ADMIN, { email: ADMIN, via: 'web' }],
+      ],
+    ])
+
+    // Whoever starts its agent, the session stays its starter's (the PR's "Requested by"); each turn is its prompter's.
+    const runner = env.RUNNERS!.get(env.RUNNERS!.idFromName(id))
+    expect([
+      await json(`${url}/run`, { method: 'POST', body: {}, cookie: ed2, config: MEMBERS }),
+      await runInDurableObject(runner, async (_, state) => (await state.storage.get<{ init: { member: string } }>('state'))!.init.member),
+      await runDurableObjectAlarm(runner),
+    ]).toEqual([{ status: 202, body: { status: 'started' } }, ED, true])
+  })
+
+  it("lets prompters add people, up to 10 and never make-it-so's own address; admins remove anyone, prompters anyone but its starter, and anyone themselves", async () => {
+    await allow(ED, ['www:propose'])
+    await allow(ED2, ['www:propose'])
+    const [ed, ed2, admin] = [await signIn(ED), await signIn(ED2), await signIn(ADMIN)]
+    const id = await start(ed, MEMBERS)
+    const url = `/api/sites/www/sessions/${id}/participants`
+    const add = (cookie: string, email: unknown, config = MEMBERS) =>
+      json(url, { method: 'POST', body: { email }, cookie, config }).then(r => (r.status === 200 ? r.body.participants.length : [r.status, r.body.error]))
+    const remove = (cookie: string, email: string) =>
+      json(`${url}/${encodeURIComponent(email)}`, { method: 'DELETE', cookie, config: MEMBERS }).then(r =>
+        r.status === 200 ? r.body.participants.map((p: { email: string }) => p.email) : [r.status, r.body.error],
+      )
+
+    expect([
+      await add(ed2, 'flo@example.org'),
+      await add(ed, 'not an address'),
+      await add(ed, 'WWW+x@mis.example.org'),
+      await add(ed, ED2),
+      await add(ed, ED2),
+      // Under the starter policy, only its starter adds people.
+      await add(ed2, 'flo@example.org', CONFIG),
+    ]).toEqual([
+      [404, 'not found'],
+      [400, 'email must be an email address'],
+      [400, "that's one of make-it-so's own addresses"],
+      2,
+      2,
+      [403, 'only those who may prompt a session can add people to it'],
+    ])
+    for (let i = 0; i < 8; i++) await add(ed2, `v${i}@example.com`)
+    expect([
+      await add(ed2, 'one-more@example.com'),
+      await remove(ed2, ED),
+      await remove(ed2, 'v0@example.com'),
+      await remove(ed2, 'nobody@example.com'),
+      await remove(ed2, ED2),
+      await remove(admin, ED),
+      (await json(`/api/sites/www/sessions/${id}`, { cookie: ed, config: MEMBERS })).status,
+    ]).toEqual([
+      [409, 'a session can have at most 10 people'],
+      [403, 'only an admin can remove the member who started a session'],
+      [ED, ED2, ...Array.from({ length: 7 }, (_, i) => `v${i + 1}@example.com`)],
+      [404, 'not found'],
+      [ED, ...Array.from({ length: 7 }, (_, i) => `v${i + 1}@example.com`)],
+      Array.from({ length: 7 }, (_, i) => `v${i + 1}@example.com`),
+      404,
+    ])
+  })
+})
 
 describe('attachments', () => {
   it('serves an upload to its uploader, then to whoever may see the session it is attached to', async () => {

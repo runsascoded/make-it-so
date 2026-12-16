@@ -10,6 +10,8 @@ import type { Block } from '../types'
 export interface Outgoing {
   from: string
   to: string
+  /** Everyone else in the session (`specs/session-participants.md`). */
+  cc?: string[]
   subject: string
   text: string
   /** The site's address, plus-addressed with the session (`replyAddress`), so a reply finds it. */
@@ -71,7 +73,8 @@ export function cloudflareMail(binding: SendEmail): SendMail {
     if (m.inReplyTo) headers['In-Reply-To'] = angled(m.inReplyTo)
     const references = fitReferences(m.references)
     if (references) headers.References = references
-    return cloudflareSend(binding, { from: m.from, to: m.to, subject: m.subject, text: m.text, replyTo: m.replyTo, headers })
+    const cc = m.cc?.length ? { cc: m.cc } : {}
+    return cloudflareSend(binding, { from: m.from, to: m.to, ...cc, subject: m.subject, text: m.text, replyTo: m.replyTo, headers })
   }
 }
 
@@ -84,7 +87,7 @@ export function resendMail(apiKey: string, fetcher: typeof fetch = fetch): SendM
     const res = await fetcher('https://api.resend.com/emails', {
       method: 'POST',
       headers: { authorization: `Bearer ${apiKey}`, 'content-type': 'application/json' },
-      body: JSON.stringify({ from: m.from, to: [m.to], subject: m.subject, text: m.text, reply_to: m.replyTo, headers }),
+      body: JSON.stringify({ from: m.from, to: [m.to], ...(m.cc?.length ? { cc: m.cc } : {}), subject: m.subject, text: m.text, reply_to: m.replyTo, headers }),
     })
     if (!res.ok) throw new Error(`resend ${res.status}: ${(await res.text().catch(() => '')).slice(0, 200)}`)
     return m.messageId
@@ -93,7 +96,7 @@ export function resendMail(apiKey: string, fetcher: typeof fetch = fetch): SendM
 
 /** Local development: the message in the Worker's log instead of sent. */
 export const consoleMail: SendMail = async m => {
-  console.log(`[make-it-so dev mail] to ${m.to}, reply-to ${m.replyTo}: ${m.subject}\n${m.text}`)
+  console.log(`[make-it-so dev mail] to ${m.to}${m.cc?.length ? `, cc ${m.cc.join(', ')}` : ''}, reply-to ${m.replyTo}: ${m.subject}\n${m.text}`)
   return m.messageId
 }
 

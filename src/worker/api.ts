@@ -8,7 +8,7 @@ import { d1Allowlist } from '@open-athena/auth/d1'
 import type { MisConfig } from '../config'
 import { subjectOf } from '../github'
 import { invalidScopes, isAdmin, roleFor } from '../scopes'
-import type { Members, Meta, SiteSummary } from '../types'
+import type { Members, Meta, Participant, Session, SiteSummary } from '../types'
 import { MAX_ATTACHMENTS, MAX_UPLOAD_BYTES, MAX_UPLOAD_SIZE, UPLOAD_TYPES, UPLOADS_PER_DAY, uploadName, uploadType } from '../uploads'
 import { devSignInEnabled, mailer } from './auth'
 import { decideHold, decideReply, emailDeps } from './email'
@@ -16,8 +16,9 @@ import type { Gate } from './auth'
 import type { Env } from './env'
 import { saveUpload, uploadBody } from './files'
 import { HttpError, json, jsonBody, optString } from './http'
-import { store } from './store'
-import type { Viewer } from './store'
+import { isOwnAddress, mayPrompt, mayRemove, scopesOf } from './participants'
+import { MAX_PARTICIPANTS, store } from './store'
+import type { Store, Viewer } from './store'
 
 const DAY_S = 86_400
 const MAX_TITLE = 200
@@ -72,7 +73,7 @@ async function route(req: Request, env: Env, config: MisConfig, gate: Gate, url:
     return uploads(req, env, s, member, up[2] ? decodeURIComponent(up[2]) : null)
   }
 
-  const m = path.match(/^\/api\/sites\/([^/]+)(\/sessions(?:\/([^/]+)(\/run|\/messages|\/hold|\/stop|\/replies\/([^/]+))?)?)?$/)
+  const m = path.match(/^\/api\/sites\/([^/]+)(\/sessions(?:\/([^/]+)(\/run|\/messages|\/hold|\/stop|\/replies\/([^/]+)|\/participants(?:\/([^/]+))?)?)?)?$/)
   const summary = m && siteSummary(config, decodeURIComponent(m[1]), member)
   if (!m || !summary) return json({ error: 'not found' }, 404)
   const site = summary.id
@@ -133,18 +134,26 @@ async function route(req: Request, env: Env, config: MisConfig, gate: Gate, url:
     if (!Number.isInteger(turn)) return json({ error: 'turn must be a whole number' }, 400)
     const session = await db.getSession(decodeURIComponent(m[3]), site, viewer)
     if (!session) return json({ error: 'not found' }, 404)
-    if (session.createdBy !== member.email && !isAdmin(member.scopes)) return json({ error: 'only the member who started a session, or an admin, can stop it' }, 403)
+    if (!mayPrompt(config, session, await db.participants(session.id), member.email, member.scopes))
+      return json({ error: 'only those who may prompt a session can stop it' }, 403)
     if (!env.RUNNERS) return json({ error: 'this deployment has no session runners' }, 503)
     if (!(await env.RUNNERS.get(env.RUNNERS.idFromName(session.id)).stop(turn as number, member.email)))
       return json({ error: "the agent isn't working on that turn" }, 409)
     return json({ status: 'stopping' }, 202)
   }
 
+  if (m[3] && m[4]?.startsWith('/participants')) {
+    const session = await db.getSession(decodeURIComponent(m[3]), site, viewer)
+    if (!session) return json({ error: 'not found' }, 404)
+    return participants(req, env, config, db, session, member, m[6] ? decodeURIComponent(m[6]).trim().toLowerCase() : null)
+  }
+
   if (m[3] && m[4] && method === 'POST') {
     const session = await db.getSession(decodeURIComponent(m[3]), site, viewer)
     if (!session) return json({ error: 'not found' }, 404)
-    // A session's agent acts for the member who started it, on their budget.
-    if (session.createdBy !== member.email) return json({ error: 'only the member who started a session can use it' }, 403)
+    // Each turn acts for whoever prompted it, on their budget (`turnPrompter`).
+    if (!mayPrompt(config, session, await db.participants(session.id), member.email, member.scopes))
+      return json({ error: 'you may not prompt this session' }, 403)
     // Held email waits for an admin, whoever its `From:` names.
     const thread = await db.emailThread(session.id)
     if (thread && thread.status !== 'open') return json({ error: `this emailed request is ${thread.status === 'held' ? 'held for an admin' : 'rejected'}` }, 409)
@@ -155,7 +164,7 @@ async function route(req: Request, env: Env, config: MisConfig, gate: Gate, url:
       return env.RUNNERS.get(env.RUNNERS.idFromName(session.id)).run({
         session: session.id,
         site,
-        member: member.email,
+        member: session.createdBy,
         proposalId: proposal.id,
         branch: proposal.branch,
       })
@@ -168,6 +177,8 @@ async function route(req: Request, env: Env, config: MisConfig, gate: Gate, url:
       if (!attachments) return json({ error: NOT_ATTACHABLE }, 400)
       if (!text && !attachments.length) return json({ error: 'text is required' }, 400)
       const at = await db.addMessage(session.id, member.email, text ?? '', attachments)
+      if ((await db.addParticipants(session.id, [member.email], 'web', member.email)).length)
+        await db.addEvent(session.proposalId, session.id, member.email, 'participant-added', { email: member.email, via: 'web' })
       // A started session takes it up; one not yet started gets it with its first turn.
       const status = session.lifecycle === 'created' ? null : await runner()
       return json({ ...at, status }, 201)
@@ -181,7 +192,7 @@ async function route(req: Request, env: Env, config: MisConfig, gate: Gate, url:
   if (m[3] && !m[4] && method === 'GET') {
     const session = await db.getSession(decodeURIComponent(m[3]), site, viewer)
     if (!session) return json({ error: 'not found' }, 404)
-    const [proposal, journal, events, usage, email, heldReplies] = await Promise.all([
+    const [proposal, journal, events, usage, email, heldReplies, people] = await Promise.all([
       // Visible whenever its session is
       db.getProposal(session.proposalId, site, viewer),
       db.journal(session.id),
@@ -190,14 +201,56 @@ async function route(req: Request, env: Env, config: MisConfig, gate: Gate, url:
       db.emailThread(session.id),
       // Their text claims to be the member's, unverified: for admins to judge, not for the session's other viewers.
       isAdmin(member.scopes) ? db.heldReplies(session.id) : [],
+      peopleOf(env, config, db, session),
     ])
-    return json({ site: summary, session, proposal, journal, events, usage, email, heldReplies })
+    const canPrompt = mayPrompt(config, session, people, member.email, member.scopes)
+    return json({ site: summary, session, proposal, journal, events, usage, email, heldReplies, participants: people, canPrompt })
   }
 
   return json({ error: 'not found' }, 404)
 }
 
 const NOT_ATTACHABLE = 'attachments must be your own uploads to this site, each attached once'
+
+/** A session's participants, each with whether they may prompt it. */
+async function peopleOf(env: Env, config: MisConfig, db: Store, session: Session): Promise<(Participant & { canPrompt: boolean })[]> {
+  const people = await db.participants(session.id)
+  return Promise.all(people.map(async p => ({ ...p, canPrompt: mayPrompt(config, session, people, p.email, await scopesOf(env, config, p.email)) })))
+}
+
+/**
+ * `POST …/sessions/<id>/participants` `{ email }`: someone who may prompt the session adds a person, who then sees it
+ * and gets its email replies. `DELETE …/participants/<email>`: an admin removes anyone; a prompter, anyone but its
+ * starter; anyone, themselves.
+ */
+async function participants(req: Request, env: Env, config: MisConfig, db: Store, session: Session, member: Member, email: string | null): Promise<Response> {
+  const people = await db.participants(session.id)
+  const prompts = mayPrompt(config, session, people, member.email, member.scopes)
+  const done = async () => json({ participants: await peopleOf(env, config, db, session) })
+
+  if (!email && req.method === 'POST') {
+    if (!prompts) return json({ error: 'only those who may prompt a session can add people to it' }, 403)
+    const add = optString(await jsonBody(req), 'email', 254)?.trim().toLowerCase()
+    if (!add || !isEmailish(add)) return json({ error: 'email must be an email address' }, 400)
+    if (isOwnAddress(config, add)) return json({ error: "that's one of make-it-so's own addresses" }, 400)
+    if (people.some(p => p.email === add)) return done()
+    if (people.length >= MAX_PARTICIPANTS) return json({ error: `a session can have at most ${MAX_PARTICIPANTS} people` }, 409)
+    await db.addParticipants(session.id, [add], 'web', member.email)
+    await db.addEvent(session.proposalId, session.id, member.email, 'participant-added', { email: add, via: 'web' })
+    return done()
+  }
+
+  if (email && req.method === 'DELETE') {
+    if (!people.some(p => p.email === email)) return json({ error: 'not found' }, 404)
+    if (!mayRemove(session, member.email, member.scopes, prompts, email))
+      return json({ error: email === session.createdBy ? 'only an admin can remove the member who started a session' : 'only those who may prompt a session can remove people from it' }, 403)
+    await db.removeParticipant(session.id, email)
+    await db.addEvent(session.proposalId, session.id, member.email, 'participant-removed', { email })
+    return done()
+  }
+
+  return json({ error: 'not found' }, 404)
+}
 
 /** A message's `attachments`: upload ids. */
 function attachmentIds(body: Record<string, unknown>): string[] {

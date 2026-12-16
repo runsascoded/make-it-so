@@ -1,6 +1,6 @@
 /** make-it-so's D1 tables (`migrations/`): proposals, sessions, the chat journal, proposal events, usage. */
 import { branchFor, newId } from '../ids'
-import type { Block, EmailThread, HeldReply, HoldDecision, Lifecycle, Proposal, ProposalEvent, ProposalStatus, ReplyDecision, Session, SessionUsage } from '../types'
+import type { Block, EmailThread, HeldReply, HoldDecision, HoldReason, Lifecycle, Participant, Proposal, ProposalEvent, ProposalStatus, ReplyDecision, Session, SessionUsage } from '../types'
 import type { Draft } from '../runner/events'
 import type { Attachment } from '../uploads'
 import type { Usage } from '../usage'
@@ -97,9 +97,13 @@ export interface Viewer {
 
 const ALL = { sql: '', args: [] as string[] }
 
-/** A session: its creator and the site's publishers while it's a draft; everyone with a role on the site once published. */
-const sessionVisible = (v: Viewer) =>
-  v.publisher ? ALL : { sql: " AND (s.created_by = ? OR s.visibility = 'org')", args: [v.email] }
+/** Most people a session can have, its starter included: CC'ing a mailing list mustn't fan its replies out. */
+export const MAX_PARTICIPANTS = 10
+
+const PARTICIPANT = 'EXISTS (SELECT 1 FROM session_participants sp WHERE sp.session_id = s.id AND sp.email = ?)'
+
+/** A session: its participants and the site's publishers while it's a draft; everyone with a role on the site once published. */
+const sessionVisible = (v: Viewer) => (v.publisher ? ALL : { sql: ` AND (s.visibility = 'org' OR ${PARTICIPANT})`, args: [v.email] })
 
 /**
  * A proposal without a PR yet (`draft`) is as private as its sessions, since its title can carry request text: its
@@ -109,7 +113,7 @@ const proposalVisible = (v: Viewer) =>
   v.publisher
     ? ALL
     : {
-        sql: " AND (p.status != 'draft' OR p.created_by = ? OR EXISTS (SELECT 1 FROM sessions s WHERE s.proposal_id = p.id AND (s.created_by = ? OR s.visibility = 'org')))",
+        sql: ` AND (p.status != 'draft' OR p.created_by = ? OR EXISTS (SELECT 1 FROM sessions s WHERE s.proposal_id = p.id AND (s.visibility = 'org' OR ${PARTICIPANT})))`,
         args: [v.email, v.email],
       }
 
@@ -134,13 +138,26 @@ interface HeldReplyRow {
   sender: string
   body: string
   status: HeldReply['status']
+  reason: HoldReason
   created_at: number
 }
 
 const heldReply = (r: HeldReplyRow): HeldReply => {
   const body = JSON.parse(r.body) as { text: string; attachments?: Attachment[] }
-  return { id: r.id, sessionId: r.session_id, sender: r.sender, text: body.text, attachments: body.attachments ?? [], status: r.status, createdAt: r.created_at }
+  return {
+    id: r.id,
+    sessionId: r.session_id,
+    sender: r.sender,
+    text: body.text,
+    attachments: body.attachments ?? [],
+    status: r.status,
+    reason: r.reason,
+    createdAt: r.created_at,
+  }
 }
+
+/** How the agent tells who wrote a message: any but the starter's begins with this line. */
+export const fromLine = (author: string) => `[From ${author}]`
 
 
 export function store(db: D1Database, ids: () => string = newId) {
@@ -285,6 +302,9 @@ export function store(db: D1Database, ids: () => string = newId) {
           )
           .bind(s.id, s.site, s.proposalId, s.createdBy, t, t, s.title),
         db
+          .prepare("INSERT INTO session_participants (session_id, email, via, added_by, added_at) VALUES (?, ?, 'starter', NULL, ?)")
+          .bind(s.id, member, t),
+        db
           .prepare("INSERT INTO proposal_events (proposal_id, session_id, created_at, actor, kind) VALUES (?, ?, ?, ?, 'session')")
           .bind(p.id, s.id, t, member),
       )
@@ -316,6 +336,57 @@ export function store(db: D1Database, ids: () => string = newId) {
         .bind(id, site, ...vis.args)
         .first<SessionRow>()
       return r ? session(r) : null
+    },
+
+    /** A session's participants, its starter first, then in the order they joined. */
+    async participants(sessionId: string): Promise<Participant[]> {
+      const { results } = await db
+        .prepare(
+          "SELECT email, via, added_by, added_at FROM session_participants WHERE session_id = ? ORDER BY via = 'starter' DESC, added_at, rowid",
+        )
+        .bind(sessionId)
+        .all<{ email: string; via: Participant['via']; added_by: string | null; added_at: number }>()
+      return results.map(r => ({ email: r.email, via: r.via, addedBy: r.added_by, addedAt: r.added_at }))
+    },
+
+    /**
+     * Add people to a session, as far as `MAX_PARTICIPANTS` allows; those already in it are left as they joined.
+     * Returns who was added, in order.
+     */
+    async addParticipants(sessionId: string, emails: string[], via: 'email' | 'web', addedBy: string): Promise<string[]> {
+      const current = new Set((await this.participants(sessionId)).map(p => p.email))
+      const fresh = [...new Set(emails.map(e => e.toLowerCase()))].filter(e => !current.has(e)).slice(0, Math.max(0, MAX_PARTICIPANTS - current.size))
+      if (!fresh.length) return []
+      const t = now()
+      await db.batch(
+        fresh.map(e =>
+          db
+            .prepare('INSERT OR IGNORE INTO session_participants (session_id, email, via, added_by, added_at) VALUES (?, ?, ?, ?, ?)')
+            .bind(sessionId, e, via, addedBy, t),
+        ),
+      )
+      return fresh
+    },
+
+    async removeParticipant(sessionId: string, email: string): Promise<boolean> {
+      const r = await db.prepare('DELETE FROM session_participants WHERE session_id = ? AND email = ?').bind(sessionId, email).run()
+      return r.meta.changes > 0
+    },
+
+    /**
+     * Who prompted a turn: the author of its first message. Without `turn`, the latest the agent has started on, as
+     * `recordUsage` counts model calls against. Null before any.
+     */
+    async turnPrompter(sessionId: string, turn?: number): Promise<string | null> {
+      const r = await db
+        .prepare(
+          `SELECT author FROM journal WHERE session_id = ?1 AND kind = 'user' AND author IS NOT NULL
+             AND turn = COALESCE(?2, (SELECT MAX(turn) FROM journal WHERE session_id = ?1 AND kind <> 'user'))
+           ORDER BY seq LIMIT 1`,
+        )
+        .bind(sessionId, turn ?? null)
+        .first<{ author: string }>()
+      return r?.author ?? null
     },
 
     async journal(sessionId: string): Promise<Block[]> {
@@ -420,7 +491,7 @@ export function store(db: D1Database, ids: () => string = newId) {
      * nothing and returns the same messages, so a retried step is safe.
      */
     async claimTurn(sessionId: string, turn: number): Promise<{ content: unknown[]; attachments: Attachment[]; nextSeq: number } | null> {
-      const [, all] = await db.batch<{ seq: number; kind: Block['kind']; body: string }>([
+      const [, all] = await db.batch<{ seq: number; kind: Block['kind']; body: string; author: string | null; starter: string }>([
         db
           .prepare(
             `INSERT INTO journal (session_id, turn, seq, kind, author, body, created_at)
@@ -429,7 +500,11 @@ export function store(db: D1Database, ids: () => string = newId) {
                AND NOT EXISTS (SELECT 1 FROM journal WHERE session_id = ?1 AND turn = ?2 AND kind <> 'user')`,
           )
           .bind(sessionId, turn, JSON.stringify({ text: 'The agent is working on it.', status: 'working' }), now()),
-        db.prepare('SELECT seq, kind, body FROM journal WHERE session_id = ? AND turn = ? ORDER BY seq').bind(sessionId, turn),
+        db
+          .prepare(
+            'SELECT j.seq, j.kind, j.body, j.author, s.created_by AS starter FROM journal j JOIN sessions s ON s.id = j.session_id WHERE j.session_id = ? AND j.turn = ? ORDER BY j.seq',
+          )
+          .bind(sessionId, turn),
         db
           .prepare("UPDATE sessions SET active_turn = ?2 WHERE id = ?1 AND EXISTS (SELECT 1 FROM journal WHERE session_id = ?1 AND turn = ?2 AND kind <> 'user')")
           .bind(sessionId, turn),
@@ -437,10 +512,19 @@ export function store(db: D1Database, ids: () => string = newId) {
       const rows = all.results
       const started = rows.findIndex(r => r.kind !== 'user')
       if (started <= 0) return null
-      const bodies = rows.slice(0, started).map(r => JSON.parse(r.body) as { text?: unknown; content?: unknown; attachments?: Attachment[] })
-      const content = bodies.flatMap(body => {
-        if (Array.isArray(body.content)) return body.content as unknown[]
-        return typeof body.text === 'string' && body.text ? [{ type: 'text', text: body.text }] : []
+      const messages = rows.slice(0, started).map(r => ({
+        body: JSON.parse(r.body) as { text?: unknown; content?: unknown; attachments?: Attachment[] },
+        from: r.author && r.author !== r.starter ? r.author : null,
+      }))
+      const bodies = messages.map(m => m.body)
+      const content = messages.flatMap(({ body, from }) => {
+        const own = Array.isArray(body.content)
+          ? (body.content as unknown[])
+          : typeof body.text === 'string' && body.text
+            ? [{ type: 'text', text: body.text }]
+            : []
+        // Others can take part (`specs/session-participants.md`): the agent is told who wrote what.
+        return from && own.length ? [{ type: 'text', text: fromLine(from) }, ...own] : own
       })
       return { content, attachments: bodies.flatMap(b => b.attachments ?? []), nextSeq: rows[rows.length - 1].seq + 1 }
     },
@@ -516,12 +600,12 @@ export function store(db: D1Database, ids: () => string = newId) {
     },
 
     /** Hold a reply for an admin, attaching its files to the session (`migrations/0006_held_replies.sql`). */
-    async holdReply(h: { sessionId: string; sender: string; text: string; attachments: Attachment[] }): Promise<HeldReply> {
+    async holdReply(h: { sessionId: string; sender: string; text: string; attachments: Attachment[]; reason: HoldReason }): Promise<HeldReply> {
       const reply: HeldReply = { id: ids(), status: 'held', createdAt: now(), ...h }
       await db.batch([
         db
-          .prepare('INSERT INTO email_held_replies (id, session_id, sender, body, created_at) VALUES (?, ?, ?, ?, ?)')
-          .bind(reply.id, h.sessionId, h.sender, JSON.stringify(messageBody(h.text, h.attachments)), reply.createdAt),
+          .prepare('INSERT INTO email_held_replies (id, session_id, sender, body, reason, created_at) VALUES (?, ?, ?, ?, ?, ?)')
+          .bind(reply.id, h.sessionId, h.sender, JSON.stringify(messageBody(h.text, h.attachments)), h.reason, reply.createdAt),
         ...attachStatements(h.attachments, h.sessionId),
       ])
       return reply

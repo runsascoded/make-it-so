@@ -5,6 +5,8 @@
   "org": "Embankment Preservation Coalition",
   "url": "https://mis.embankment.org",
   "admins": ["ryan@embankment.org"],
+  // Every board member has `www:propose` (Members), so any of them CC'd on or added to a session can prompt it.
+  "sessions": { "prompters": "members" },
   "sites": {
     "www": {
       "name": "embankment.org",

@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import type { Block, EmailThread, HeldReply, HoldDecision, Members, Meta, Proposal, ProposalEvent, ReplyDecision, Session, SessionUsage, SiteSummary } from '../types'
+import type { Block, EmailThread, HeldReply, HoldDecision, Members, Meta, Participant, Proposal, ProposalEvent, ReplyDecision, Session, SessionUsage, SiteSummary } from '../types'
 import type { Attachment } from '../uploads'
 
 export class ApiError extends Error {
@@ -64,6 +64,10 @@ export interface SessionDetail {
   email: EmailThread | null
   /** Replies on it waiting for an admin; for admins only, empty for anyone else. */
   heldReplies: HeldReply[]
+  /** Its people, the starter first, each with whether they may prompt it. */
+  participants: (Participant & { canPrompt: boolean })[]
+  /** Whether the viewer may prompt it: send messages, start or stop its agent, add people. */
+  canPrompt: boolean
 }
 
 const sessionUrl = (site: string, id: string) => `/api/sites/${encodeURIComponent(site)}/sessions/${encodeURIComponent(id)}`
@@ -125,6 +129,22 @@ export function useSendMessage(site: string, id: string) {
     mutationFn: (body: { text: string; attachments: string[] }) =>
       call<{ turn: number; seq: number }>(`${sessionUrl(site, id)}/messages`, { method: 'POST', body }),
     onSuccess: () => qc.invalidateQueries({ queryKey: ['session', site, id] }),
+  })
+}
+
+export function useAddParticipant(site: string, id: string) {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: (email: string) => call(`${sessionUrl(site, id)}/participants`, { method: 'POST', body: { email } }),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ['session', site, id] }),
+  })
+}
+
+export function useRemoveParticipant(site: string, id: string) {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: (email: string) => call(`${sessionUrl(site, id)}/participants/${encodeURIComponent(email)}`, { method: 'DELETE' }),
+    onSettled: () => qc.invalidateQueries({ queryKey: ['session', site, id] }),
   })
 }
 

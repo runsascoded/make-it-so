@@ -110,14 +110,16 @@ async function model(req: Request, url: URL, d: OutboundDeps): Promise<Response>
   if (typeof requested !== 'string' || !knownModel(requested))
     return apiError(400, 'invalid_request_error', `model ${JSON.stringify(requested)} has no price in make-it-so's table, so it can't be metered`)
 
+  // Each turn is on its prompter's budget (`specs/session-participants.md`); the sandbox's member until one has started.
+  const member = (await store(env.DB).turnPrompter(props.session)) ?? props.member
   if (!counting) {
     const limit = siteOf(d).limits.usdPerDay
-    const spent = await store(env.DB).spentSince(props.member, props.site, now() - DAY_S)
+    const spent = await store(env.DB).spentSince(member, props.site, now() - DAY_S)
     if (spent >= limit * 1e6)
       return apiError(
         429,
         'rate_limit_error',
-        `${props.member} has used this site's model budget ($${limit} per 24 hours); it frees up as earlier use ages out`,
+        `${member} has used this site's model budget ($${limit} per 24 hours); it frees up as earlier use ages out`,
         // The Anthropic SDKs, Claude Code's included, honor this instead of retrying.
         { 'x-should-retry': 'false' },
       )
@@ -127,7 +129,7 @@ async function model(req: Request, url: URL, d: OutboundDeps): Promise<Response>
   if (env.ANTHROPIC_API_KEY) headers.set('x-api-key', env.ANTHROPIC_API_KEY)
   if (gateway) {
     if (env.AI_GATEWAY_TOKEN) headers.set('cf-aig-authorization', `Bearer ${env.AI_GATEWAY_TOKEN}`)
-    headers.set('cf-aig-metadata', JSON.stringify({ user_id: props.member, site: props.site, session: props.session }))
+    headers.set('cf-aig-metadata', JSON.stringify({ user_id: member, site: props.site, session: props.session }))
   }
   const res = await d.upstream(
     new Request(`${gateway ?? ANTHROPIC}${url.pathname}${url.search}`, { method: 'POST', headers, body, redirect: 'manual' }),
@@ -141,7 +143,7 @@ async function model(req: Request, url: URL, d: OutboundDeps): Promise<Response>
       const usage = streamed ? await usageFromStream(mine) : usageFromMessage(await new Response(mine).json())
       if (!usage) throw new Error(`model response for session ${props.session} carried no usage; spend went unrecorded`)
       await store(env.DB).recordUsage({
-        member: props.member,
+        member,
         site: props.site,
         sessionId: props.session,
         usage,
