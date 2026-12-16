@@ -20,12 +20,16 @@ export function branchAlias(branch: string): string {
     .toLowerCase()
 }
 
+/** Whether make-it-so can name the site's branch previews, linking them on the session page and in email replies. */
+export const namesPreviews = (site: SiteConfig): site is SiteConfig & { previewHost: string } =>
+  site.preview !== 'pages' && !!site.previewHost
+
 /**
  * The branch's preview URL, or null when the site has none to name: no `previewHost`, or a branch whose alias
  * wrangler would truncate with a hash or refuse (make-it-so's own `mis/<id>` branches never are).
  */
 export function previewUrl(site: SiteConfig, branch: string): string | null {
-  if (site.preview === 'pages' || !site.previewHost) return null
+  if (!namesPreviews(site)) return null
   const alias = branchAlias(branch)
   const worker = site.previewHost.split('.')[0]
   if (!ALIAS.test(alias) || alias.length + 1 + worker.length > MAX_LABEL) return null
