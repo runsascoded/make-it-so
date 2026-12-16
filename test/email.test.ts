@@ -2,7 +2,8 @@
 import { d1Allowlist } from '@open-athena/auth/d1'
 import { applyD1Migrations } from 'cloudflare:test'
 import { env as testEnv } from 'cloudflare:workers'
-import { beforeAll, describe, expect, it } from 'vitest'
+import { beforeAll, describe, expect, it, vi } from 'vitest'
+import type { MockInstance } from 'vitest'
 import { base64 } from '../src/base64'
 import { addressed, parseEmail, screen, senderVerified, stripQuoted } from '../src/email/inbound'
 import type { Inbound } from '../src/email/inbound'
@@ -13,6 +14,10 @@ import type { RunnerInit } from '../src/worker/runner'
 import { store } from '../src/worker/store'
 import { enc } from './fake-sandbox'
 import { TEST_CONFIG } from './worker'
+
+/** The handler's outcome logs (`{"email":…}`), from a `console.log` spy. */
+const emailLogs = (log: MockInstance) =>
+  log.mock.calls.map(([l]) => String(l)).filter(l => l.startsWith('{"email":')).map(l => JSON.parse(l))
 
 const ED = 'ed@example.org'
 const FLO = 'flo@example.org'
@@ -99,6 +104,7 @@ describe('parseEmail', () => {
       autoSubmitted: false,
       listId: false,
       verified: true,
+      authResults: pass(ED),
       attachments: [{ name: 'cleanup.png', type: 'image/png', data: PNG }],
     } satisfies Inbound)
     const flags = await parseEmail(raw({ messageId: 'm3@example.org', headers: ['Auto-Submitted: auto-replied', 'List-Id: <board.example.org>'] }))
@@ -224,6 +230,7 @@ describe('screen', () => {
     autoSubmitted: false,
     listId: false,
     verified: true,
+    authResults: null,
     attachments: [],
     ...o,
   })
@@ -327,6 +334,7 @@ describe('handleEmail', () => {
   it("holds a non-member's new thread, and an unverified one, for an admin: no agent, no reply, a ping", async () => {
     const { runs, sent, pings, receive } = handler()
     const db = store(env.DB)
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {})
     await receive({ messageId: 'h1@example.org', from: 'sean@example.com', subject: 'Re: Website collaboration', body: 'Here are the markups.' })
     await receive({ messageId: 'h2@example.org', subject: 'Add the cleanup', auth: 'mx.cloudflare.net; dmarc=fail header.from=example.org' })
     const [held, forged] = [await sessionOf('h1@example.org'), await sessionOf('h2@example.org')]
@@ -343,6 +351,7 @@ describe('handleEmail', () => {
       await userTexts(held),
       (await db.events(session.proposalId)).map(e => [e.kind, e.actor, e.detail && JSON.parse(e.detail)]),
       pings,
+      emailLogs(log),
     ]).toEqual([
       [],
       [],
@@ -360,7 +369,14 @@ describe('handleEmail', () => {
         `Email held for www: from \`sean@example.com\`, who isn't a member, subject \`Website collaboration\`. Run it, admit the sender, or reject it: https://mis.example.org/s/www/sessions/${held}`,
         `Email held for www: claiming to be from \`${ED}\`, unverified, subject \`Add the cleanup\`. Run it, admit the sender, or reject it: https://mis.example.org/s/www/sessions/${forged}`,
       ],
+      // Cloudflare's verdict is logged only for the unverified one, so a held member's mail can be explained.
+      [
+        { email: 'held', site: 'www', session: held, verified: true },
+        { email: 'held', site: 'www', session: forged, verified: false, auth: 'mx.cloudflare.net; dmarc=fail header.from=example.org' },
+        { email: 'held', site: 'www', session: held, reply: true },
+      ],
     ])
+    log.mockRestore()
   })
 
   it("takes attached images and PDFs as the member's uploads, and tells the agent which files it couldn't take", async () => {
@@ -496,19 +512,23 @@ describe('held replies', () => {
     await receive({ messageId: 'u1@example.org' })
     const id = runs[0].session
     const first = 'Add the cleanup to the events page\n\nSaturday the 14th at 10, at the Sixth Street end.'
-    const reply = { messageId: 'u2@example.org', body: 'Make it 11.', auth: null, files: [{ name: 'map.png', type: 'image/png', data: PNG }] }
+    const auth = 'mx.cloudflare.net; spf=softfail smtp.mailfrom=example.org; dmarc=none header.from=example.org'
+    const reply = { messageId: 'u2@example.org', body: 'Make it 11.', auth, files: [{ name: 'map.png', type: 'image/png', data: PNG }] }
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {})
     await receive(reply, `www+${id}@mis.example.org`)
     // Delivered twice: held once.
     await receive(reply, `www+${id}@mis.example.org`)
     const [held] = await db.heldReplies(id)
     const attachments = [{ id: held.attachments[0]?.id, name: 'map.png', type: 'image/png', size: PNG.length }]
-    expect([runs.length, sent, pings, await userTexts(id), await db.heldReplies(id)]).toEqual([
+    expect([emailLogs(log), runs.length, sent, pings, await userTexts(id), await db.heldReplies(id)]).toEqual([
+      [{ email: 'held', site: 'www', session: id, reply: true, verified: false, auth }, { email: 'duplicate', site: 'www' }],
       1,
       [],
       [`Unverified reply held on www, claiming to be from \`${ED}\`, on \`Add the cleanup to the events page\`. Use it or discard it: https://mis.example.org/s/www/sessions/${id}`],
       [first],
       [{ id: held.id, sessionId: id, sender: ED, text: 'Make it 11.', attachments, status: 'held', createdAt: held.createdAt }],
     ])
+    log.mockRestore()
     // Its file is the session's, so admins can look at it before deciding.
     expect((await db.uploadInfo(attachments[0].id!, 'www'))!.sessionId).toBe(id)
 

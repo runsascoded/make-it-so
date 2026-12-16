@@ -125,7 +125,7 @@ export async function handleEmail(mail: IncomingMail, env: Env, config: MisConfi
     if (e.messageId) await db.addEmailMessage({ messageId: e.messageId, sessionId: session.id, direction: 'in' })
     await db.addEvent(session.proposalId, session.id, null, 'reply-held', null)
     await ping(deps.notify, heldReplyNotice(config, siteId, site, session.id, e.from, thread!.subject))
-    return log('held', { site: siteId, session: session.id, reply: true, verified: false })
+    return log('held', { site: siteId, session: session.id, reply: true, verified: false, auth: e.authResults })
   }
 
   if (session) {
@@ -170,7 +170,7 @@ export async function handleEmail(mail: IncomingMail, env: Env, config: MisConfi
     await db.updateSession(s.id, { attention: 'blocked', attentionMessage: `Held for an admin: ${why}` })
     await db.addEvent(proposal.id, s.id, null, 'held', { verified: e.verified })
     await ping(deps.notify, heldNotice(config, siteId, site, s.id, e.from, e.verified, subject || subjectOf(text)))
-    return log('held', { site: siteId, session: s.id, verified: e.verified })
+    return log('held', { site: siteId, session: s.id, verified: e.verified, ...(e.verified ? {} : { auth: e.authResults }) })
   }
   await deps.run({ session: s.id, site: siteId, member: e.from, proposalId: proposal.id, branch: proposal.branch })
   log('started', { site: siteId, session: s.id })

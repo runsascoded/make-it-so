@@ -27,6 +27,8 @@ export interface Inbound {
   listId: boolean
   /** Whether Cloudflare's receiving MX verified that it came from the `From:` domain (`senderVerified`). */
   verified: boolean
+  /** The first `Authentication-Results`, which `verified` was judged by: logged when it isn't verified, never stored. */
+  authResults: string | null
   attachments: InboundFile[]
 }
 
@@ -73,6 +75,7 @@ export async function parseEmail(raw: ArrayBuffer | Uint8Array): Promise<Inbound
   const header = (key: string) => m.headers.find(h => h.key === key)?.value
   const from = firstAddress(m.from)
   const auto = header('auto-submitted')
+  const auth = header('authentication-results')
   return {
     messageId: m.messageId ? bare(m.messageId) : null,
     from,
@@ -82,7 +85,8 @@ export async function parseEmail(raw: ArrayBuffer | Uint8Array): Promise<Inbound
     references: ids(m.references),
     autoSubmitted: auto !== undefined && auto.trim().toLowerCase() !== 'no',
     listId: header('list-id') !== undefined,
-    verified: senderVerified(header('authentication-results'), from),
+    verified: senderVerified(auth, from),
+    authResults: auth ?? null,
     attachments: ownFiles(m.attachments, m.html).map(a => ({
       name: a.filename ?? 'attachment',
       type: a.mimeType.toLowerCase(),
