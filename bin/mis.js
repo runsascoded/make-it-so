@@ -111,7 +111,8 @@ async function deploy(dir, dry) {
   const builder = await createBuilder(await viteConfig(d, 'build', d.configFile), null)
   await builder.buildApp()
   const built = builtConfig(d)
-  if (message === null) return wrangler(d, ['deploy', '--dry-run', '-c', built])
+  // A dry run uploads nothing, so it needs no login.
+  if (message === null) return wrangler(d, ['deploy', '--dry-run', '-c', built], { login: false })
   // Migrations only add, so the running version works with them until the new one is up.
   await wrangler(d, ['d1', 'migrations', 'apply', 'AUTH_DB', '--remote', '-c', d.merged])
   await wrangler(d, ['d1', 'migrations', 'apply', 'DB', '--remote', '-c', d.merged])
