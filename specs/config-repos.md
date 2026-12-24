@@ -1,6 +1,6 @@
 # Deploy from an org's config repo
 
-From the hccs-www session, 2026-12-23. Status: agreed with Ryan the same day (Decisions). Phase 1 done (`ca8b72d`, 2026-12-23; accepted from a GitHub pin 2026-12-24). Phases 2 and 3 are next. It is the first part of slice 7 (`mis init` / `mis up`): enough to deploy from outside this repo, not the full reconciler.
+From the hccs-www session, 2026-12-23. Status: agreed with Ryan the same day (Decisions). Phase 1 done (`ca8b72d`, 2026-12-23), with a follow-up pinning make-it-so's dependencies (2026-12-24). Phase 2 done (`hudcostreets/mis`, 2026-12-24), short of HCCS's real deploy, which waits on Ryan's steps. Phase 3 is under way in EPC's session. It is the first part of slice 7 (`mis init` / `mis up`): enough to deploy from outside this repo, not the full reconciler.
 
 ## Context
 
@@ -88,9 +88,34 @@ These repos can be public: nothing in them is a credential. Cloudflare account a
     - `mis deploy --dry-run` builds, sandbox image included;
     - nothing is written under `node_modules`.
   - **Refusals:** each one fired from it: placeholder ids, uncommitted changes, an unpinned make-it-so, a linked checkout with uncommitted changes, an org key make-it-so owns, a non-600 `.envrc`, and `mis wr -- deploy`.
-  - **From GitHub (2026-12-24):** with the scratch repo pinned to `github:runsascoded/make-it-so#ca8b72d0e77b8b9ccf6d9404251dd35872bebdc7`, the install has no dev-only tools, `mis deploy --dry-run` builds (483.26 KiB, as from the tarball), `mis dev` serves the page, the UI entry from the installed package, and the API, and nothing is written under `node_modules`.
+  - **From GitHub (2026-12-24):** with the scratch repo pinned to `github:runsascoded/make-it-so#ca8b72d0e77b8b9ccf6d9404251dd35872bebdc7`, the install has no dev-only tools, `mis deploy --dry-run` builds, `mis dev` serves the page, the UI entry from the installed package, and the API, and nothing is written under `node_modules`. But that build used newer dependencies than make-it-so's lockfile (see the follow-up below), which this check missed and EPC's session caught.
+
+#### Phase 1 follow-up: pinning make-it-so's dependencies (2026-12-24)
+
+EPC's session found that a pin by commit doesn't pin make-it-so's dependencies. pnpm doesn't apply a dependency's lockfile to its consumers, and `files` left `pnpm-lock.yaml` out anyway, so a config repo resolved everything afresh within make-it-so's ranges. That gave newer vite, rolldown, wrangler and sass, a different client bundle, and postal-mime 4.3.0, whose rewritten address parser reads email sessions' From and Cc. EPC's first dry run needed 25 `pnpm.overrides` to match make-it-so's build.
+
+- **Shipped lockfile:** `pnpm-lock.yaml` is in `files`.
+- **The check** (`src/cli/lock.js`): it compares make-it-so's runtime closure in its own lockfile (dev dependencies left out) with the closure below make-it-so in the config repo's `pnpm-lock.yaml`.
+  - The walk skips peer edges. A snapshot's `dependencies` include the peers it resolved, and make-it-so's own dev dependencies satisfy some of them: wrangler's optional `vitest` peer, for one.
+  - It reads the committed lockfile, not `node_modules/.pnpm/lock.yaml`, because the latter leaves out other platforms' optional packages.
+  - A real `mis deploy` refuses on any difference; `mis dev` and dry runs warn.
+- **`mis lock`:** it writes `overrides` into the config repo's `pnpm-workspace.yaml`, replacing any there, and refuses if `package.json` has `pnpm.overrides`.
+  - A package locked at one version is pinned by name.
+  - One locked at several (`@types/node`, `@types/unist`, `undici-types` today, all type-only) is pinned per dependent (`parent@version>name`). A version range can't say which dependent gets which: `@types/node-fetch` asks for `@types/node: *`, which resolves to 26 here, where a dev dependency installs it, and to 18 in a consumer.
+- **Result in the scratch repo:**
+  - 325 overrides, and no drift after `pnpm install`.
+  - Against this repo's build of the same config: the client is byte-identical. The Worker bundle differs only in path comments, including pnpm's store directory name for `@open-athena/auth`, which encodes its peers. The built `wrangler.json` differs only in paths.
+- **Also:** `mis wr` and `mis deploy` now refuse when there's neither a `.envrc` nor `WRANGLER_PROFILE`, instead of falling back to wrangler's global login (hccs-www's suggestion). The README suggests a `"mis": "mis"` script, since `pnpm deploy` is pnpm's own command.
+- **Tests:** `test/lock.test.ts` checks the closures, the drift and the overrides against a miniature lockfile. Without the peer skip, three of its tests fail.
 
 ### Phase 2: HCCS's config repo (hccs-www session, as the first outside user)
+
+- **Done (2026-12-24):**
+  - `hudcostreets/mis` is public, pinned to `ca8b72d`.
+  - Its dry run builds, from a fresh clone too, and `mis dev` signs in and lists the site.
+  - Its site's url is https://new.hccs.dev, since hudcostreets.org still serves Squarespace; the root url is https://mis.hccs.dev.
+  - `deployments/hccs/` is deleted here.
+  - Still to do: re-pin past the follow-up and run `mis lock`; then Ryan's steps below.
 
 - **Who:** the hccs-www session builds `~/c/hccs/mis` from `deployments/hccs/` with the Phase 1 CLI. It reports any gaps back as specs here, per principle 3.
   - That keeps this session out of HCCS's deployment, as Ryan asked.

@@ -56,10 +56,15 @@ A deployment is a directory holding an org's `make-it-so.jsonc` and `wrangler.js
 ```
 make-it-so.jsonc     the deployment's config
 wrangler.jsonc       the org's Cloudflare settings only (below)
-package.json         {"dependencies": {"make-it-so": "github:runsascoded/make-it-so#<full sha>"}}
-pnpm-workspace.yaml  onlyBuiltDependencies: esbuild, workerd, @parcel/watcher
+package.json         {"dependencies": {"make-it-so": "github:runsascoded/make-it-so#<full sha>"}, "scripts": {"mis": "mis"}}
+pnpm-workspace.yaml  onlyBuiltDependencies: esbuild, workerd, @parcel/watcher; and `overrides`, written by `mis lock`
+pnpm-lock.yaml
 .envrc               export CLOUDFLARE_API_TOKEN=… (mode 600, never committed)
 ```
+
+The `mis` script makes `pnpm mis deploy` work, since `pnpm deploy` is one of pnpm's own commands.
+
+A pin by commit doesn't pin make-it-so's dependencies: pnpm resolves them afresh in the config repo, within their ranges, so a fresh install builds with newer ones than make-it-so was tested with. make-it-so ships its `pnpm-lock.yaml`, and `mis lock` writes `overrides` matching it into the config repo's `pnpm-workspace.yaml`, replacing any there. Run it after each change of pin, then `pnpm install`, and commit both files.
 
 The org's `wrangler.jsonc` sets only what the org owns: `account_id`, `routes`, `send_email`, `vars`, its D1 databases' `database_name` and `database_id` (bindings `AUTH_DB` and `DB`), its R2 `bucket_name` (`UPLOADS`), and optionally `name`. `mis` adds make-it-so's part (its code, bindings, assets and sandbox container) and refuses a file that sets any of it. The Worker, databases and bucket default to `make-it-so`, `make-it-so-auth`, `make-it-so` and `make-it-so-uploads`. What `mis` generates goes in the directory's `.mis/`, which ignores itself.
 
@@ -68,11 +73,12 @@ mis dev                # migrate the local databases, then serve http://localhos
 mis deploy --dry-run   # build everything; upload and migrate nothing
 mis deploy             # migrate both databases, build, and upload the committed code
 mis wr -- <args>       # wrangler as the org's login (.envrc), on the merged Worker config
+mis lock               # pin make-it-so's dependencies to its lockfile; then `pnpm install`
 ```
 
-Each takes the deployment's directory, defaulting to the current one; in this repo, `pnpm mis …` runs the same CLI (e.g. `pnpm mis deploy deployments/epc`, until EPC's deployment moves to its own repo). A real deploy refuses uncommitted changes, database ids that are missing or placeholders, and a make-it-so that isn't pinned by full commit SHA. The version's message names the config repo's commit and make-it-so's. To work on make-it-so and a config repo together, point the config repo at a checkout (`pds l make-it-so`); a deploy then needs that checkout clean too.
+Each takes the deployment's directory, defaulting to the current one; in this repo, `pnpm mis …` runs the same CLI (e.g. `pnpm mis deploy deployments/epc`, until EPC's deployment moves to its own repo). A real deploy refuses uncommitted changes, database ids that are missing or placeholders, a make-it-so that isn't pinned by full commit SHA, and dependencies that differ from make-it-so's lockfile (`mis dev` and dry runs only warn). The version's message names the config repo's commit and make-it-so's. To work on make-it-so and a config repo together, point the config repo at a checkout (`pds l make-it-so`); a deploy then needs that checkout clean too.
 
-The account needs the Workers Paid plan for containers. `mis wr` runs wrangler with the API token in the deployment's `.envrc` (refused unless it's mode 600), or else the wrangler profile named by `WRANGLER_PROFILE`, dropping the shell's own `CLOUDFLARE_*`. An account-owned token needs Workers Scripts, D1, Workers R2 Storage, Containers and Cloudchamber edit and Account Settings read on the account, and Workers Routes edit and Zone read on the site's zone; without DNS edit it can't touch the zone's other records. The first time:
+The account needs the Workers Paid plan for containers. `mis wr` and `mis deploy` run wrangler with the API token in the deployment's `.envrc` (refused unless it's mode 600), or else the wrangler profile named by `WRANGLER_PROFILE`, dropping the shell's own `CLOUDFLARE_*`; with neither, they refuse rather than fall back to wrangler's global login. An account-owned token needs Workers Scripts, D1, Workers R2 Storage, Containers and Cloudchamber edit and Account Settings read on the account, and Workers Routes edit and Zone read on the site's zone; without DNS edit it can't touch the zone's other records. The first time:
 
 ```bash
 mis wr -- d1 create make-it-so-auth            # put both databases' ids in wrangler.jsonc

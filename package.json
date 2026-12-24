@@ -14,7 +14,8 @@
     "migrations",
     "runner",
     "index.html",
-    "tsconfig.json"
+    "tsconfig.json",
+    "pnpm-lock.yaml"
   ],
   "exports": {
     "./worker": "./src/worker/index.ts"
@@ -41,7 +42,8 @@
     "remark-gfm": "^4.0.1",
     "sass": "^1.108.2",
     "vite": "^8.4.1",
-    "wrangler": "^4.171.0"
+    "wrangler": "^4.171.0",
+    "yaml": "^2.9.1"
   },
   "devDependencies": {
     "@cloudflare/vitest-plugin": "^1.10.3",

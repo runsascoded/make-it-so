@@ -7,9 +7,11 @@
 import { spawn, spawnSync } from 'node:child_process'
 import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
-import { dirname, join, relative, resolve } from 'node:path'
+import { dirname, join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parse, printParseErrorCode } from 'jsonc-parser'
+import { parseDocument } from 'yaml'
+import { drift, installedClosure, lockedClosure, overrides, parseLock } from './lock.js'
 import { deployProblems, mergeWorkerConfig, WorkerConfigError } from './merge.js'
 
 const require = createRequire(import.meta.url)
@@ -159,8 +161,9 @@ const CLOUDFLARE_ENV = ['CLOUDFLARE_ACCOUNT_ID', 'CLOUDFLARE_API_TOKEN', 'CLOUDF
 /**
  * Run wrangler as the deployment's Cloudflare login: the directory's `.envrc` if it exists (mode 600, never
  * committed; plain `export` lines, e.g. `CLOUDFLARE_API_TOKEN`), otherwise a wrangler profile named by
- * `WRANGLER_PROFILE`, otherwise wrangler's default login. The shell's own `CLOUDFLARE_*` are dropped first: they may
- * be another org's. Without `login`, none is used (local D1, which needs none).
+ * `WRANGLER_PROFILE`; never wrangler's global login, which is whoever last ran `wrangler login`. The shell's own
+ * `CLOUDFLARE_*` are dropped first: they may be another org's. Without `login`, none is used (local D1, which needs
+ * none).
  * @param {Deployment} d
  * @param {string[]} args
  * @param {{ login?: boolean }} [options]
@@ -173,6 +176,8 @@ export function wrangler(d, args, { login = true } = {}) {
   const source = login && existsSync(envrc)
   if (source && (statSync(envrc).mode & 0o777) !== 0o600)
     throw new Refusal(`${shown(envrc)} holds a secret: chmod 600 it`)
+  if (login && !source && !process.env.WRANGLER_PROFILE)
+    throw new Refusal(`no Cloudflare login for ${shown(d.root)}: put \`export CLOUDFLARE_API_TOKEN=…\` in ${shown(envrc)} (mode 600), or name a wrangler profile in WRANGLER_PROFILE`)
   const bin = join(dirname(require.resolve('wrangler/package.json')), 'bin/wrangler.js')
   const profile = login && process.env.WRANGLER_PROFILE ? ['--profile', process.env.WRANGLER_PROFILE] : []
   // The login is sourced by a shell, so its values never pass through `mis`.
@@ -232,6 +237,63 @@ export function deployMessage(d) {
 function clip(head, tail) {
   const room = MESSAGE_MAX - tail.length
   return (head.length > room ? `${head.slice(0, room - 1)}…` : head) + tail
+}
+
+/**
+ * The config repo that installed make-it-so (`<root>/node_modules/.pnpm/…/node_modules/make-it-so`), or null when
+ * make-it-so is a checkout (this repo, or one a config repo links to), installed by its own lockfile.
+ */
+export function installRoot() {
+  const at = PACKAGE.indexOf(`${sep}node_modules${sep}.pnpm${sep}`)
+  return at < 0 ? null : PACKAGE.slice(0, at)
+}
+
+/** @param {string} file */
+const readLock = file => parseLock(readFileSync(file, 'utf8'))
+
+/** make-it-so's own lockfile. */
+function ownLock() {
+  const file = join(PACKAGE, 'pnpm-lock.yaml')
+  if (!existsSync(file)) throw new Refusal(`this make-it-so doesn't ship its lockfile, so its dependencies can't be pinned: pin a newer commit`)
+  return readLock(file)
+}
+
+/**
+ * How the config repo's lockfile resolved make-it-so's dependencies differently from make-it-so's own lockfile:
+ * pnpm resolves a dependency's dependencies afresh, within their ranges. Empty for a checkout.
+ * @returns {string[]}
+ */
+export function lockDrift() {
+  const root = installRoot()
+  if (!root) return []
+  const file = join(root, 'pnpm-lock.yaml')
+  if (!existsSync(file)) throw new Refusal(`${shown(file)} doesn't exist: run \`pnpm install\``)
+  return drift(lockedClosure(ownLock()), installedClosure(readLock(file), 'make-it-so'))
+}
+
+/** `lockDrift`'s lines, for a message. @param {string[]} lines */
+export function driftMessage(lines) {
+  const shownLines = lines.length > 12 ? [...lines.slice(0, 10), `… and ${lines.length - 10} more`] : lines
+  return `make-it-so's dependencies resolved differently here than in its lockfile (locked → here):\n${shownLines.map(l => `  - ${l}`).join('\n')}\nRun \`mis lock\`, then \`pnpm install\`, and commit both files.`
+}
+
+/**
+ * Pin the config repo's install to make-it-so's lockfile: write `overrides` in its `pnpm-workspace.yaml`, replacing
+ * any there (they're `mis`'s). Comments and other settings stay.
+ * @returns {{ file: string, count: number }}
+ */
+export function writeOverrides() {
+  const root = installRoot()
+  if (!root) throw new Refusal(`make-it-so is a checkout here (${shown(PACKAGE)}), installed by its own lockfile: nothing to pin`)
+  const manifest = join(root, 'package.json')
+  if (JSON.parse(readFileSync(manifest, 'utf8')).pnpm?.overrides)
+    throw new Refusal(`${shown(manifest)} has \`pnpm.overrides\`: remove them; \`mis lock\` writes them to pnpm-workspace.yaml`)
+  const file = join(root, 'pnpm-workspace.yaml')
+  const doc = parseDocument(existsSync(file) ? readFileSync(file, 'utf8') : '')
+  const pins = overrides(ownLock(), 'make-it-so')
+  doc.set('overrides', doc.createNode(pins))
+  writeFileSync(file, String(doc))
+  return { file, count: Object.keys(pins).length }
 }
 
 export { deployProblems }

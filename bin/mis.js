@@ -10,11 +10,14 @@ import {
   deployMessage,
   deployProblems,
   deployment,
+  driftMessage,
   linkDevVars,
+  lockDrift,
   Refusal,
   shown,
   viteConfig,
   wrangler,
+  writeOverrides,
   writeWorkerConfig,
 } from '../src/cli/deployment.js'
 import { WorkerConfigError } from '../src/cli/merge.js'
@@ -26,6 +29,8 @@ const USAGE = `usage:
   mis deploy [dir] [--dry-run]    migrate the deployment's databases, build, and upload the committed code; with
                                   --dry-run, only build
   mis wr [dir] -- <wrangler args> run wrangler as the deployment's Cloudflare login, on its merged Worker config
+  mis lock                        pin make-it-so's dependencies to its lockfile, in the config repo's
+                                  pnpm-workspace.yaml (\`overrides\`); then \`pnpm install\` and commit
 
 dir defaults to the current directory: one holding make-it-so.jsonc and wrangler.jsonc.`
 
@@ -46,6 +51,10 @@ async function main(args) {
       if (positional.length > 1 || positional.some(a => a.startsWith('-')))
         throw new Usage(`unexpected arguments: ${positional.join(' ')}`)
       return deploy(positional[0] ?? '.', dry)
+    }
+    case 'lock': {
+      if (rest.length) throw new Usage(`unexpected arguments: ${rest.join(' ')}`)
+      return lock()
     }
     case 'wr': {
       const sep = rest.indexOf('--')
@@ -68,6 +77,7 @@ async function main(args) {
 /** @param {string} dir */
 async function dev(dir) {
   const d = deployment(dir)
+  warnDrift()
   // Miniflare caches Cloudflare's request metadata (`cf.json`) under `node_modules` unless told otherwise.
   process.env.MINIFLARE_CACHE_DIR ??= join(d.out, 'cache')
   writeWorkerConfig(d)
@@ -90,6 +100,11 @@ async function deploy(dir, dry) {
   // A dry run needs only the account; the databases can come later.
   const blocking = dry ? problems.filter(p => p.startsWith('`account_id`')) : problems
   if (blocking.length) throw new WorkerConfigError(shown(d.wranglerFile), blocking)
+  if (dry) warnDrift()
+  else {
+    const lines = lockDrift()
+    if (lines.length) throw new Refusal(driftMessage(lines))
+  }
   const message = dry ? null : deployMessage(d)
   linkDevVars(d, false)
   const { createBuilder } = await import('vite')
@@ -101,6 +116,17 @@ async function deploy(dir, dry) {
   await wrangler(d, ['d1', 'migrations', 'apply', 'AUTH_DB', '--remote', '-c', d.merged])
   await wrangler(d, ['d1', 'migrations', 'apply', 'DB', '--remote', '-c', d.merged])
   await wrangler(d, ['deploy', '--message', message, '-c', built])
+}
+
+function lock() {
+  const { file, count } = writeOverrides()
+  console.log(`wrote ${count} overrides to ${shown(file)}; now \`pnpm install\`, and commit it and pnpm-lock.yaml`)
+}
+
+/** Building with other dependency versions than make-it-so locked builds something it didn't test. */
+function warnDrift() {
+  const lines = lockDrift()
+  if (lines.length) console.warn(`mis: warning: ${driftMessage(lines)}\n`)
 }
 
 /** @param {string} dir @param {string[]} args */
