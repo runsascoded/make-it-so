@@ -1,0 +1,95 @@
+# Deploy from an org's config repo
+
+From the hccs-www session, 2026-12-23. Status: agreed with Ryan the same day (Decisions), ready for Phase 1. It is the first part of slice 7 (`mis init` / `mis up`): enough to deploy from outside this repo, not the full reconciler.
+
+## Context
+
+Principle 3 says an org's config repo pins a make-it-so release, "as a user, not a fork". Today the opposite holds:
+- Each org's deployment is `deployments/<org>/` in this repo: `make-it-so.jsonc`, a `wrangler.jsonc` and an uncommitted `.envrc`.
+- `scripts/deploy <org>` builds from this checkout. `deployments/epc/wrangler.jsonc` points into it (`"main": "../../src/worker/index.ts"`, `migrations_dir`, `runner/Dockerfile`), and the auth migrations come from `../../node_modules/@open-athena/auth/migrations`.
+
+Since 2026-12-23 make-it-so is public (`runsascoded/make-it-so`), so tenants' configs no longer belong in the product repo. Ryan also doesn't want the make-it-so session owning other orgs' deployments.
+
+Why not put the config in the site repo (e.g. `hudcostreets/www`): "The controller is a separate Worker from the site, deployed from the make-it-so package, never from a repo an agent can edit." The site repo is the one the agent edits, and the controller's GitHub token pushes to it. A deployment also serves all of an org's `sites`, not just one.
+
+Why not per-org clones or branches, the way `~/c/hccs/{auth,odo}` are: those drift. `~/c/hccs/odo`'s `hccs` branch is 36 commits behind `main` and 30 ahead, and every upgrade is a rebase.
+
+## Shape
+
+One small repo per org, named `<org>/mis` and cloned at `~/c/<org>/mis`:
+
+```
+make-it-so.jsonc   the deployment's config, as now
+wrangler.jsonc     org-owned Cloudflare settings only (below)
+package.json       {"dependencies": {"make-it-so": "github:runsascoded/make-it-so#<full sha>"}}
+pnpm-lock.yaml
+README.md          what this is, how to deploy, link to make-it-so
+.envrc             CLOUDFLARE_API_TOKEN (mode 600, never committed; the global excludes cover it)
+```
+
+These repos can be public: nothing in them is a credential. Cloudflare account and D1 ids don't work without a token. Admin addresses are org addresses. Secrets stay Worker secrets (`wrangler secret put`), and the token stays in `.envrc`. Being public also makes them real examples, which make-it-so's README links to.
+
+**Who owns which keys in `wrangler.jsonc`:**
+- The org's file sets `account_id`, `routes`, `send_email`, `vars`, each D1 binding's `database_name` and `database_id`, and the R2 `bucket_name`.
+- `name` defaults to `make-it-so`, as EPC's is (Decision 3); an org's file may set another.
+- make-it-so supplies everything tied to its code: `main`, `compatibility_date` and flags, `assets`, `durable_objects`, `exports`, `containers` (image name and Dockerfile), both D1 `migrations_dir`s, binding names (`AUTH_DB`, `DB`, `UPLOADS`, `RUNNERS`, `EMAIL`), `observability`, `workers_dev`, `preview_urls`.
+- If the org's file sets a key make-it-so owns, `mis` refuses with an error that names the key, rather than silently overriding it.
+
+## Requirements
+
+### Phase 1: deployable from outside this repo (make-it-so session)
+
+- A `mis` CLI: `bin` in `package.json`; the spec already names `mis` as the alias. Each command takes the config repo's directory, defaulting to the current directory:
+  - `mis dev [dir]`: what `MIS_CONFIG=… pnpm dev` does now, against that deployment.
+  - `mis deploy [dir] [--dry-run]`: what `scripts/deploy <org>` does. That covers the clean-tree check (now on the config repo), the placeholder-id check, both D1 migrations, the build, and `wrangler deploy`.
+  - `mis wr [dir] -- <wrangler args>`: what `scripts/wr` does. It sources the config repo's `.envrc` and refuses unless it is mode 600, and it drops the shell's own `CLOUDFLARE_*` first.
+- **Merging:** `mis` writes the full Worker config (make-it-so's part plus the org's) to a generated, untracked file. Wrangler subcommands like `d1 migrations apply -c` need a real file.
+- **Message:** `wrangler deploy --message` names both commits: the config repo's and the pinned make-it-so commit's.
+- **In this repo:** `dev/` stays the in-repo example and what `pnpm dev` runs (`mis dev dev`). `scripts/deploy` and `scripts/wr` become thin wrappers or go away.
+- **Tests:** cover the merge, including refusing an org key that make-it-so owns. Assert the merged config exactly, not with `in`.
+
+### Phase 2: HCCS's config repo (hccs-www session, as the first outside user)
+
+- **Who:** the hccs-www session builds `~/c/hccs/mis` from `deployments/hccs/` with the Phase 1 CLI. It reports any gaps back as specs here, per principle 3.
+  - That keeps this session out of HCCS's deployment, as Ryan asked.
+  - Once the new repo works, this session deletes `deployments/hccs/`.
+- **Files:**
+  - `make-it-so.jsonc` moves over. Its header comment points to this repo's `specs/hccs-site.md` by URL, and drops the "runs only in local development" note once the repo deploys.
+  - `wrangler.jsonc` is new: HCCS's account (`2363642879f18d37d52dca114059937e`), route `mis.hccs.dev` (Decision 2), and fresh D1 and R2 names.
+- The hccs-www session creates the public `hudcostreets/mis` (Decision 1).
+- **Ryan's steps:** standing HCCS up for real means creating the D1 databases, the token, the secrets and the Email Routing rule. Those steps are Ryan's or need his OK, and the README here lists them. The `/tee` pattern sets up the console steps for him to finish.
+
+### Phase 3: EPC moves (EPC's session, Decision 4)
+
+- EPC's session moves `deployments/epc/` to `~/c/epc/mis` and creates the public `embankmentjc/mis`. EPC owns its site and its use of make-it-so. This session hands over what it knows about the live deployment and deletes `deployments/` once the move works.
+- EPC is live, so nothing the deployment names may change: Worker `make-it-so`, D1 `make-it-so-auth` and `make-it-so`, R2 `make-it-so-uploads`, container `make-it-so-runner`, route `mis.embankment.org`, the senders.
+  - Make `make-it-so-runner` make-it-so's default container name. `dev/` currently uses `runner`, which doesn't matter for an example.
+- Before the first real deploy from the new repo, compare `mis deploy --dry-run`'s generated Worker config with `scripts/deploy epc --dry-run`'s. They should differ only in paths.
+- After the deploy, check sign-in and a session start on mis.embankment.org. Then delete `deployments/`. Older commits keep it, which is fine: Ryan accepted those ids being public when the repo was published.
+
+## Implementation Notes
+
+- **Dependencies:** a consumer installing make-it-so from GitHub doesn't get its `devDependencies`. Everything `mis dev` and `mis deploy` run has to be in `dependencies`: `vite`, `@cloudflare/vite-plugin`, `@vitejs/plugin-react`, `sass`, `wrangler`, and `typescript` if anything still needs it at build time.
+- **Don't write into `node_modules`:** set Vite's `outDir` and `cacheDir` under the config repo. Watch where `@cloudflare/vite-plugin` writes its deploy redirect (`.wrangler/deploy/config.json`, under Vite's root) and where wrangler keeps local state, so `mis deploy`'s wrangler finds the build.
+- **Resolve paths from the package, not the consumer:** with pnpm, `@open-athena/auth` isn't at the consumer's top-level `node_modules`. Resolve its migrations with `createRequire(import.meta.url).resolve('@open-athena/auth/package.json')` from inside make-it-so. Do the same for `runner/Dockerfile`, `migrations/` and `src/worker/index.ts`.
+- **`$schema`:** the org's `wrangler.jsonc` can drop it. `node_modules/wrangler` isn't hoisted for a consumer that depends only on make-it-so.
+- **Working on make-it-so and a config repo together:** point the config repo at a local checkout (`pds l make-it-so`, i.e. `link:`). `mis deploy` should then refuse a real deploy unless that checkout is clean, and should name its commit in the message.
+- **Pinning:** by full SHA, as make-it-so pins `@open-athena/auth`. npm releases (the name was free on 2026-12-05) can come later.
+- **Not in scope:** the rest of slice 7's `mis up` (AI Gateway, repos and rulesets, preview Workers), a Slack notifier, and sign-in through `login.hccs.dev`.
+  - **Slack notifier:** `notify.ts` is Discord-only and optional (`notifierFor` returns null without `DISCORD_WEBHOOK_URL`). HCCS uses Slack, not Discord, so it needs one; that's a separate spec.
+  - **Sign-in:** `LoginHost` already covers `login.hccs.dev`. Registering the client is the hccs-auth session's work.
+
+## Acceptance Criteria
+
+- From a scratch config repo outside this one, with make-it-so pinned by SHA from GitHub, `mis dev` serves and `mis deploy --dry-run` builds. Nothing is written under `node_modules`.
+- The merge tests pass, refusal included.
+- `~/c/hccs/mis` builds with `mis deploy --dry-run`, and `deployments/hccs/` is gone.
+- EPC deploys from `~/c/epc/mis` with no change to its Worker, databases, bucket, container or route. mis.embankment.org signs in and starts a session, and `deployments/` is gone.
+- README "Deploying" describes config repos and links `hudcostreets/mis` and `embankmentjc/mis` as examples. `specs/make-it-so.md`'s Operating section and slice 7 note what landed.
+
+## Decisions (Ryan, 2026-12-23)
+
+1. **Repos:** public `hudcostreets/mis` and `embankmentjc/mis`, created when their phase gets there, by the session that owns each.
+2. **HCCS's host:** `mis.hccs.dev` for now. Once hudcostreets.org's DNS is on Cloudflare, it can move to `dev.hudcostreets.org` or `mis.hudcostreets.org`; `routes` can hold both during the switch.
+3. **Worker name:** `make-it-so`, as the default. Worker names are per account, so orgs never clash. One name everywhere keeps the README's commands and the dashboard the same for every org.
+4. **EPC's move:** EPC's session does it.
