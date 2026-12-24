@@ -120,7 +120,7 @@ EPC's session found that a pin by commit doesn't pin make-it-so's dependencies. 
   - Its dry run builds, from a fresh clone too, and `mis dev` signs in and lists the site.
   - Its site's url is https://new.hccs.dev, since hudcostreets.org still serves Squarespace; the root url is https://mis.hccs.dev.
   - `deployments/hccs/` is deleted here.
-  - Still to do: re-pin past the follow-up and run `mis lock`; then Ryan's steps below.
+  - Re-pinned to `f2d2026` with `mis lock` (`hudcostreets/mis` `af17f15`): the dry run shows no drift and needs no `.envrc`. Still to do: Ryan's steps below.
 
 - **Who:** the hccs-www session builds `~/c/hccs/mis` from `deployments/hccs/` with the Phase 1 CLI. It reports any gaps back as specs here, per principle 3.
   - That keeps this session out of HCCS's deployment, as Ryan asked.
