@@ -105,7 +105,12 @@ EPC's session found that a pin by commit doesn't pin make-it-so's dependencies. 
 - **Result in the scratch repo:**
   - 325 overrides, and no drift after `pnpm install`.
   - Against this repo's build of the same config: the client is byte-identical. The Worker bundle differs only in path comments, including pnpm's store directory name for `@open-athena/auth`, which encodes its peers. The built `wrangler.json` differs only in paths.
-- **Also:** `mis wr` and `mis deploy` now refuse when there's neither a `.envrc` nor `WRANGLER_PROFILE`, instead of falling back to wrangler's global login (hccs-www's suggestion). The README suggests a `"mis": "mis"` script, since `pnpm deploy` is pnpm's own command.
+- **Accepted from GitHub** (`f2d2026`):
+  - The scratch repo pinned there showed 82 differences, and a real deploy refused.
+  - After `mis lock` and `pnpm install`, it showed none.
+  - The dry run's client is byte-identical to this repo's build, and its Worker code is identical apart from path comments.
+  - `mis dev` serves, and nothing is written under `node_modules`.
+- **Also:** `mis wr` and `mis deploy` now refuse when there's neither a `.envrc` nor `WRANGLER_PROFILE`, instead of falling back to wrangler's global login (hccs-www's suggestion). Dry runs need no login (`f2d2026`; `8386164` had refused them too). The README suggests a `"mis": "mis"` script, since `pnpm deploy` is pnpm's own command.
 - **Tests:** `test/lock.test.ts` checks the closures, the drift and the overrides against a miniature lockfile. Without the peer skip, three of its tests fail.
 
 ### Phase 2: HCCS's config repo (hccs-www session, as the first outside user)
