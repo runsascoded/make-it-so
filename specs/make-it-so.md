@@ -1,6 +1,6 @@
 # make-it-so: agent-editable sites, self-hosted per org
 
-Status: design, 2026-12-05, revised the same day after Ryan's review, his follow-up decisions, a review of Loom, the EPC session's runner research, and its answers on GitHub accounts, mirroring and hostnames. Slice 1 is built and tested locally (see First slices); nothing is deployed. No GitHub repo yet (`runsascoded/make-it-so` and `make-it-so` on npm are free); Ryan hasn't okayed creating repos. "mis" is the short name, and the CLI's alias.
+Status: design, 2026-12-05, revised the same day after Ryan's review, his follow-up decisions, a review of Loom, the EPC session's runner research, and its answers on GitHub accounts, mirroring and hostnames. Slice 1 is built and tested locally (see First slices); nothing is deployed. The repo is `runsascoded/make-it-so`, public since 2026-12-23 (`make-it-so` on npm was free on 2026-12-05). "mis" is the short name, and the CLI's alias.
 
 Sources:
 
@@ -34,7 +34,7 @@ Nothing combines editors without GitHub accounts, an existing custom codebase, a
 
 ## Decisions (Ryan, 2026-12-05)
 
-1. **Repo** `runsascoded/make-it-so` (not created yet).
+1. **Repo** `runsascoded/make-it-so` (public, created 2026-12-23).
 2. **Per-org deployment, no shared infrastructure.** Each org has its own Cloudflare account (Workers Paid, $5/month, is assumed), Resend account, Anthropic organization, and sign-in. Nothing assumes global state shared across orgs.
 3. **Deployed and operated, from a pinned release.** An org's config repo pins a make-it-so release, the way apps pin `@open-athena/auth`. `mis init` scaffolds it, `mis up` reconciles its infrastructure, and upgrading is bumping the pin and re-running `mis up` (see Operating). make-it-so uses `@open-athena/auth` and `prvw` the same way: as a user, not a fork. Gaps found in either go upstream as specs in those repos.
 4. **A private working repo; the public repo gets what goes live.** Each site's working repo is private (`<org>/www-dev`), so iteration, discarded ideas and draft copy stay private. The public repo receives `main` exactly, with intermediate commits and request text already gone because `main` only takes clean squash merges, and production deploys from it (see Publishing). Some sites stay private entirely.
