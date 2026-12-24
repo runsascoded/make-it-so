@@ -1,6 +1,6 @@
 # Deploy from an org's config repo
 
-From the hccs-www session, 2026-12-23. Status: agreed with Ryan the same day (Decisions). Phase 1 built the same day (see Phase 1, as built); Phases 2 and 3 are next. It is the first part of slice 7 (`mis init` / `mis up`): enough to deploy from outside this repo, not the full reconciler.
+From the hccs-www session, 2026-12-23. Status: agreed with Ryan the same day (Decisions). Phase 1 done (`ca8b72d`, 2026-12-23; accepted from a GitHub pin 2026-12-24). Phases 2 and 3 are next. It is the first part of slice 7 (`mis init` / `mis up`): enough to deploy from outside this repo, not the full reconciler.
 
 ## Context
 
@@ -82,13 +82,13 @@ These repos can be public: nothing in them is a credential. Cloudflare account a
   - `pnpm mis deploy deployments/epc --dry-run` builds a Worker bundle and client assets byte-identical to the old `scripts/deploy epc`'s.
   - The built Worker config differs only in paths and `dev.enable_containers`.
   - The dry run lists the same bindings and container.
-- **Acceptance so far:**
-  - **Scratch repo:** `~/c/rac/mis-scratch`, with make-it-so installed from a `pnpm pack` tarball (runtime dependencies only), stands in until the commits are on GitHub. There:
+- **Acceptance:**
+  - **Scratch repo:** `~/c/rac/mis-scratch`, first with make-it-so installed from a `pnpm pack` tarball (runtime dependencies only). There:
     - `mis dev` serves, signs in and shows sites;
     - `mis deploy --dry-run` builds, sandbox image included;
     - nothing is written under `node_modules`.
   - **Refusals:** each one fired from it: placeholder ids, uncommitted changes, an unpinned make-it-so, a linked checkout with uncommitted changes, an org key make-it-so owns, a non-600 `.envrc`, and `mis wr -- deploy`.
-  - **Still to do:** the same from a GitHub pin.
+  - **From GitHub (2026-12-24):** with the scratch repo pinned to `github:runsascoded/make-it-so#ca8b72d0e77b8b9ccf6d9404251dd35872bebdc7`, the install has no dev-only tools, `mis deploy --dry-run` builds (483.26 KiB, as from the tarball), `mis dev` serves the page, the UI entry from the installed package, and the API, and nothing is written under `node_modules`.
 
 ### Phase 2: HCCS's config repo (hccs-www session, as the first outside user)
 
