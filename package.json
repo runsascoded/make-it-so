@@ -5,41 +5,51 @@
   "description": "Agent-editable websites, self-hosted per organization on Cloudflare",
   "type": "module",
   "devPort": 4158,
+  "bin": {
+    "mis": "./bin/mis.js"
+  },
+  "files": [
+    "bin",
+    "src",
+    "migrations",
+    "runner",
+    "index.html",
+    "tsconfig.json"
+  ],
   "exports": {
     "./worker": "./src/worker/index.ts"
   },
   "scripts": {
-    "dev": "vite",
-    "build": "vite build",
+    "dev": "node bin/mis.js dev dev",
+    "mis": "node bin/mis.js",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "vitest run",
-    "db:local": "wrangler d1 migrations apply AUTH_DB --local -c dev/wrangler.jsonc --persist-to .wrangler/state && wrangler d1 migrations apply DB --local -c dev/wrangler.jsonc --persist-to .wrangler/state",
-    "clean": "rm -rf node_modules/.vite dist"
+    "clean": "rm -rf dev/.mis/vite dev/.mis/dist"
   },
   "packageManager": "pnpm@10.18.1",
   "dependencies": {
+    "@cloudflare/vite-plugin": "^1.72.1",
     "@floating-ui/react": "^0.27.20",
     "@open-athena/auth": "github:Open-Athena/auth#4309b306aa8f232dc65a61edb05369b00acc6379",
     "@tanstack/react-query": "^5.108.5",
+    "@vitejs/plugin-react": "^6.3.1",
     "jsonc-parser": "^3.3.1",
     "postal-mime": "^4.2.1",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "react-markdown": "^10.1.0",
-    "remark-gfm": "^4.0.1"
+    "remark-gfm": "^4.0.1",
+    "sass": "^1.108.2",
+    "vite": "^8.4.1",
+    "wrangler": "^4.171.0"
   },
   "devDependencies": {
-    "@cloudflare/vite-plugin": "^1.72.1",
     "@cloudflare/vitest-plugin": "^1.10.3",
     "@cloudflare/workers-types": "^5.20261203.1",
     "@types/node": "^26.6.11",
     "@types/react": "^19.3.3",
     "@types/react-dom": "^19.3.0",
-    "@vitejs/plugin-react": "^6.3.1",
-    "sass": "^1.108.2",
     "typescript": "^5.9.3",
-    "vite": "^8.4.1",
-    "vitest": "^5.1.2",
-    "wrangler": "^4.171.0"
+    "vitest": "^5.1.2"
   }
 }

@@ -234,6 +234,7 @@ Sources: [AI Gateway policies], [custom metadata], [AI Gateway rate limiting], [
 
 make-it-so is deployed and operated, not just installed. The org's config repo pins a release.
 
+- Landed (2026-12-23, `specs/config-repos.md` Phase 1): the `mis` CLI's `dev`, `deploy` and `wr`, run from a config repo (`make-it-so.jsonc`, the org's part of `wrangler.jsonc`, make-it-so pinned by commit). `mis` merges make-it-so's part of the Worker config into a generated file and refuses org keys it owns. `init` and `up` are still to come.
 - `mis init`: scaffold the config repo (`make-it-so.jsonc`, `wrangler.jsonc`), prompting for the org's sites.
 - `mis up`: reconcile infrastructure to the config, idempotently, with a dry run first. Re-run whenever the config or the pinned version changes. (Loom reconciles a declarative deployment manifest the same way.)
 - Upgrade: bump the pin, then `mis up`.
@@ -359,7 +360,7 @@ Loom (`marin-community/loom`) is OA's session orchestrator for coding agents, li
      - **Not yet**: everything else above, including the PR description kept current, the status comment and approvals.
 5. Proposal previews: EPC's Workers Builds branch previews, gated by sign-in through the broker; the Worker preview host gap resolved upstream.
 6. Approve → squash merge → push `main` to the public repo, which deploys production; importing public PRs.
-7. `mis init` / `mis up` and the setup skills. Then stand up EPC: the private `embankmentjc/www-dev` (created by the EPC session on 2026-12-05, holding the public repo's four branches at the same commits), with a preview-only Worker building its branches, while production keeps building from `embankmentjc/www`, which mirrors `main`. Done ahead of this slice by the EPC session, as the reference: Worker `epc-www-preview` and D1 `epc-preview` are live, and `env.preview` is in `www-dev` commit `2284928`. Pending: Cloudflare's GitHub app getting access to `www-dev` (Ryan's GitHub passkey), then connecting `epc-www-preview` to it and turning off `epc-www`'s branch builds. Then HCCS.
+7. `mis init` / `mis up` and the setup skills. First part landed: deploying from an org's config repo with `mis dev`, `mis deploy` and `mis wr` (`specs/config-repos.md`, Phase 1, 2026-12-23). Then stand up EPC: the private `embankmentjc/www-dev` (created by the EPC session on 2026-12-05, holding the public repo's four branches at the same commits), with a preview-only Worker building its branches, while production keeps building from `embankmentjc/www`, which mirrors `main`. Done ahead of this slice by the EPC session, as the reference: Worker `epc-www-preview` and D1 `epc-preview` are live, and `env.preview` is in `www-dev` commit `2284928`. Pending: Cloudflare's GitHub app getting access to `www-dev` (Ryan's GitHub passkey), then connecting `epc-www-preview` to it and turning off `epc-www`'s branch builds. Then HCCS.
 8. Session browsing and publishing; staged reviews; the usage view.
 9. Direct text edits.
 

@@ -1,44 +1,12 @@
-// The local-development deployment's Worker config (see `make-it-so.jsonc` beside it). Never deployed: the
-// database ids are placeholders, and `vite` / `wrangler --local` keep state in `.wrangler/state`.
+// The local-development deployment's Worker config (see `make-it-so.jsonc` beside it): only what an org owns, as in an
+// org's config repo; `mis` adds make-it-so's part. Never deployed: it pins no account, and the database ids are
+// placeholders. `pnpm dev` (`mis dev dev`) keeps local state in `dev/.mis/state`.
 {
-  "$schema": "../node_modules/wrangler/config-schema.json",
   "name": "make-it-so-dev",
-  "main": "../src/worker/index.ts",
-  "compatibility_date": "2026-11-01",
-  "workers_dev": false,
-  "assets": {
-    "binding": "ASSETS",
-    "not_found_handling": "single-page-application",
-    "run_worker_first": ["/api/*", "/auth/*", "/dev/*"],
-  },
   "d1_databases": [
-    {
-      // @open-athena/auth: sessions, the allowlist, pending email codes, the access log
-      "binding": "AUTH_DB",
-      "database_name": "make-it-so-dev-auth",
-      "database_id": "00000000-0000-4000-8000-000000000001",
-      "migrations_dir": "../node_modules/@open-athena/auth/migrations",
-    },
-    {
-      "binding": "DB",
-      "database_name": "make-it-so-dev",
-      "database_id": "00000000-0000-4000-8000-000000000002",
-      "migrations_dir": "../migrations",
-    },
+    // @open-athena/auth: sessions, the allowlist, pending email codes, the access log
+    { "binding": "AUTH_DB", "database_name": "make-it-so-dev-auth", "database_id": "00000000-0000-4000-8000-000000000001" },
+    { "binding": "DB", "database_name": "make-it-so-dev", "database_id": "00000000-0000-4000-8000-000000000002" },
   ],
-  // One Durable Object per session, each owning a sandbox container built from `runner/Dockerfile`.
   "r2_buckets": [{ "binding": "UPLOADS", "bucket_name": "make-it-so-dev-uploads" }],
-  "durable_objects": { "bindings": [{ "name": "RUNNERS", "class_name": "Runner" }] },
-  "exports": { "Runner": { "type": "durable-object", "storage": "sqlite", "container": "runner" } },
-  "containers": [
-    {
-      "name": "runner",
-      "class_name": "Runner",
-      "scheduling_policy": "durable_object",
-      "images": { "runner": { "dockerfile": "../runner/Dockerfile" } },
-    },
-  ],
-  // Containers need Docker; `MIS_CONTAINERS=1 pnpm dev` turns them on (see `vite.config.ts`).
-  "dev": { "enable_containers": false },
-  "observability": { "enabled": true },
 }

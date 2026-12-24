@@ -6,12 +6,11 @@ Design and status: [`specs/make-it-so.md`](specs/make-it-so.md). Built so far: s
 
 ## Local development
 
-`dev/` holds an example deployment: `make-it-so.jsonc` (an org with two sites) and `wrangler.jsonc`.
+`dev/` holds an example deployment: `make-it-so.jsonc` (an org with two sites) and `wrangler.jsonc` (the org's part only, as in a config repo; see Deploying).
 
 ```bash
 pnpm install
-pnpm db:local     # migrate the local D1 databases (in .wrangler/state)
-pnpm dev          # http://localhost:4158
+pnpm dev          # `mis dev dev`: migrates the local D1 databases (in dev/.mis/state), then serves http://localhost:4158
 ```
 
 `dev/.dev.vars` (untracked, mode 600) needs:
@@ -48,23 +47,44 @@ and, to commit each turn's accepted changes to the proposal's branch and open it
 MIS_CONFIG=deployments/epc/make-it-so.jsonc MIS_CONTAINERS=1 pnpm dev
 ```
 
-Without Docker here, run it on a Linux VM that has it (e.g. an [exe.dev] VM): `scripts/devbox setup <host>` installs Node and pnpm there if missing, pushes `main` over SSH, copies `dev/.dev.vars` and migrates; `scripts/devbox start <host>` starts the dev server with containers (EPC's config by default); `scripts/devbox tunnel <host>` serves it at http://127.0.0.1:4160, where dev sign-in works.
+Without Docker here, run it on a Linux VM that has it (e.g. an [exe.dev] VM): `scripts/devbox setup <host>` installs Node and pnpm there if missing, pushes `main` over SSH, copies `dev/.dev.vars` and installs; `scripts/devbox start <host>` starts the dev server with containers (EPC's config by default); `scripts/devbox tunnel <host>` serves it at http://127.0.0.1:4160, where dev sign-in works.
 
 ## Deploying
 
-Each org's deployment is `deployments/<org>/`: its `make-it-so.jsonc` and a `wrangler.jsonc` pinning its Cloudflare account, which needs the Workers Paid plan for containers. `scripts/wr <org> …` runs wrangler as that org: with the API token in `deployments/<org>/.envrc` (`export CLOUDFLARE_API_TOKEN=…`, mode 600, never committed), or else the wrangler profile named by `WRANGLER_PROFILE`. An account-owned token needs Workers Scripts, D1, Workers R2 Storage, Containers and Cloudchamber edit and Account Settings read on the account, and Workers Routes edit and Zone read on the site's zone; without DNS edit it can't touch the zone's other records. The first time:
+A deployment is a directory holding an org's `make-it-so.jsonc` and `wrangler.jsonc`. Each org keeps its own in a small config repo (`<org>/mis`, cloned at `~/c/<org>/mis`), which pins make-it-so by commit, as a user rather than a fork (`specs/config-repos.md`):
+
+```
+make-it-so.jsonc     the deployment's config
+wrangler.jsonc       the org's Cloudflare settings only (below)
+package.json         {"dependencies": {"make-it-so": "github:runsascoded/make-it-so#<full sha>"}}
+pnpm-workspace.yaml  onlyBuiltDependencies: esbuild, workerd, @parcel/watcher
+.envrc               export CLOUDFLARE_API_TOKEN=… (mode 600, never committed)
+```
+
+The org's `wrangler.jsonc` sets only what the org owns: `account_id`, `routes`, `send_email`, `vars`, its D1 databases' `database_name` and `database_id` (bindings `AUTH_DB` and `DB`), its R2 `bucket_name` (`UPLOADS`), and optionally `name`. `mis` adds make-it-so's part (its code, bindings, assets and sandbox container) and refuses a file that sets any of it. The Worker, databases and bucket default to `make-it-so`, `make-it-so-auth`, `make-it-so` and `make-it-so-uploads`. What `mis` generates goes in the directory's `.mis/`, which ignores itself.
 
 ```bash
-scripts/wr <org> d1 create make-it-so-auth          # put both databases' ids in wrangler.jsonc
-scripts/wr <org> d1 create make-it-so
-scripts/wr <org> r2 bucket create make-it-so-uploads  # members' uploaded files; D1 has their records
-scripts/wr <org> email sending enable <mail domain>   # needs Email Sending edit; otherwise onboard the domain in the dashboard
-scripts/deploy <org>
-scripts/wr <org> secret put SESSION_SECRET -c deployments/<org>/wrangler.jsonc   # and the others in src/worker/env.ts
+mis dev                # migrate the local databases, then serve http://localhost:4158 (secrets in .dev.vars)
+mis deploy --dry-run   # build everything; upload and migrate nothing
+mis deploy             # migrate both databases, build, and upload the committed code
+mis wr -- <args>       # wrangler as the org's login (.envrc), on the merged Worker config
+```
+
+Each takes the deployment's directory, defaulting to the current one; in this repo, `pnpm mis …` runs the same CLI (e.g. `pnpm mis deploy deployments/epc`, until EPC's deployment moves to its own repo). A real deploy refuses uncommitted changes, database ids that are missing or placeholders, and a make-it-so that isn't pinned by full commit SHA. The version's message names the config repo's commit and make-it-so's. To work on make-it-so and a config repo together, point the config repo at a checkout (`pds l make-it-so`); a deploy then needs that checkout clean too.
+
+The account needs the Workers Paid plan for containers. `mis wr` runs wrangler with the API token in the deployment's `.envrc` (refused unless it's mode 600), or else the wrangler profile named by `WRANGLER_PROFILE`, dropping the shell's own `CLOUDFLARE_*`. An account-owned token needs Workers Scripts, D1, Workers R2 Storage, Containers and Cloudchamber edit and Account Settings read on the account, and Workers Routes edit and Zone read on the site's zone; without DNS edit it can't touch the zone's other records. The first time:
+
+```bash
+mis wr -- d1 create make-it-so-auth            # put both databases' ids in wrangler.jsonc
+mis wr -- d1 create make-it-so
+mis wr -- r2 bucket create make-it-so-uploads  # members' uploaded files; D1 has their records
+mis wr -- email sending enable <mail domain>   # needs Email Sending edit; otherwise onboard the domain in the dashboard
+mis deploy
+mis wr -- secret put SESSION_SECRET            # and the others in src/worker/env.ts
 ```
 
 Until `SESSION_SECRET` is set, the Worker answers everything with 503. For a site's email, add an Email Routing rule sending its exact address to the Worker, and turn on subaddressing in Email Routing's settings, since replies go to `<address>+<session>@…`.
 
-After that, `scripts/deploy <org>` migrates, builds and uploads the committed code, and `--dry-run` only builds. A deployment from before uploads moved to R2 (migration `0007`) needs the bucket created, and its token's R2 edit, before its next deploy; its earlier uploads stay in D1, and are still served from there. Docker builds the sandbox image; without it here, use a VM's: `DOCKER_HOST=ssh://<host> scripts/deploy <org>`.
+A deployment from before uploads moved to R2 (migration `0007`) needs the bucket created, and its token's R2 edit, before its next deploy; its earlier uploads stay in D1, and are still served from there. Docker builds the sandbox image; without it here, use a VM's: `DOCKER_HOST=ssh://<host> mis deploy`.
 
 [exe.dev]: https://exe.dev

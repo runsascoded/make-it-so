@@ -5,8 +5,8 @@
 # tunnel to 127.0.0.1, so dev sign-in (loopback hosts only) works, and its cookies stay apart from a local dev
 # server's on `localhost`.
 #
-#   scripts/devbox setup  <host>          install Node 24 and pnpm if missing, push `main`, copy dev vars, install, migrate
-#   scripts/devbox push   <host>          push `main` again, check it out, install and migrate
+#   scripts/devbox setup  <host>          install Node 24 and pnpm if missing, push `main`, copy dev vars, install
+#   scripts/devbox push   <host>          push `main` again, check it out, install
 #   scripts/devbox start  <host> [config] (re)start the dev server with containers; config defaults to EPC's
 #   scripts/devbox log    <host>          the dev server's recent log
 #   scripts/devbox tunnel <host> [port]   forward http://127.0.0.1:<port> (default 4160) to the VM's dev server
@@ -26,9 +26,9 @@ push() {
   ssh "$host" "git -C $dir checkout -q --force --detach main && git -C $dir log --oneline -1"
 }
 
-# New dependencies and migrations, once the dev vars are there (after setup's first push).
+# New dependencies, once the dev vars are there (after setup's first push). `pnpm dev` migrates the local databases.
 sync() {
-  ssh "$host" "$node chmod 600 $dir/dev/.dev.vars && cd $dir && mkdir -p tmp && pnpm install --silent && pnpm db:local >tmp/db-local.log 2>&1 && echo ready"
+  ssh "$host" "$node chmod 600 $dir/dev/.dev.vars && cd $dir && mkdir -p tmp && pnpm install --silent && echo ready"
 }
 
 case $cmd in

@@ -6,6 +6,8 @@
     "moduleResolution": "Bundler",
     "jsx": "react-jsx",
     "strict": true,
+    "allowJs": true,
+    "checkJs": true,
     "noEmit": true,
     "skipLibCheck": true,
     "isolatedModules": true,
@@ -14,5 +16,5 @@
     "noUnusedParameters": true,
     "types": ["@cloudflare/workers-types", "@cloudflare/vitest-plugin/types", "node", "vite/client"]
   },
-  "include": ["src", "test", "*.ts"]
+  "include": ["bin", "src", "test", "*.ts"]
 }

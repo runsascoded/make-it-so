@@ -1,6 +1,6 @@
 # Deploy from an org's config repo
 
-From the hccs-www session, 2026-12-23. Status: agreed with Ryan the same day (Decisions), ready for Phase 1. It is the first part of slice 7 (`mis init` / `mis up`): enough to deploy from outside this repo, not the full reconciler.
+From the hccs-www session, 2026-12-23. Status: agreed with Ryan the same day (Decisions). Phase 1 built the same day (see Phase 1, as built); Phases 2 and 3 are next. It is the first part of slice 7 (`mis init` / `mis up`): enough to deploy from outside this repo, not the full reconciler.
 
 ## Context
 
@@ -48,6 +48,48 @@ These repos can be public: nothing in them is a credential. Cloudflare account a
 - **In this repo:** `dev/` stays the in-repo example and what `pnpm dev` runs (`mis dev dev`). `scripts/deploy` and `scripts/wr` become thin wrappers or go away.
 - **Tests:** cover the merge, including refusing an org key that make-it-so owns. Assert the merged config exactly, not with `in`.
 
+#### Phase 1, as built (2026-12-23)
+
+- **Plain JavaScript:** `bin/mis.js` and `src/cli/*.js`, with types checked through JSDoc (`checkJs`), because Node won't strip TypeScript from files under `node_modules`. `mis` loads `src/config.ts` through Vite's `runnerImport`, so a bad `make-it-so.jsonc` still fails the build.
+- **`.mis/`:** everything `mis` generates goes in the deployment's `.mis/`, which ignores itself with its own `.gitignore`. It holds:
+  - `wrangler.json`, the merged config, with absolute paths into the package;
+  - Vite's root, with an `index.html` that loads make-it-so's UI (`/@fs/<path>` when served, a relative path when built);
+  - `vite/` (the cache), `dist/` (the build), and `.wrangler/` (the Vite plugin's deploy redirect);
+  - `state/` (local D1, R2 and Durable Objects) and `cache/` (Miniflare's `cf.json`, through `MINIFLARE_CACHE_DIR`).
+- **The merge** (`src/cli/merge.js`), beyond the list above:
+  - make-it-so owns `dev`, with `enable_containers: false`; `MIS_CONTAINERS=1 mis dev` turns containers on.
+  - In a D1 entry, `migrations_dir` and `migrations_table` are refused. So is any binding other than `AUTH_DB`, `DB` and `UPLOADS`.
+  - The Worker, database and bucket names have defaults (`make-it-so`, `make-it-so-auth`, `make-it-so`, `make-it-so-uploads`).
+  - Other top-level keys pass through, for wrangler to check.
+  - `make-it-so-runner` is now the container's name everywhere, `dev/` included.
+- **`mis dev`:**
+  - It applies the local migrations first, which replaces `pnpm db:local`.
+  - It links the deployment's `.dev.vars` and `.env` into `.mis/`, beside the merged config, where the Vite plugin reads them. A build doesn't get them, since it would copy them into its output.
+  - `MIS_CONFIG` still serves another `make-it-so.jsonc` on the same Worker config (`scripts/devbox` uses it), and `MIS_PORT` changes the port.
+- **`mis deploy`:**
+  - It sets `NODE_ENV` per command. Otherwise `runnerImport`'s config resolution set it to `development`, and builds shipped React's development build.
+  - A dry run needs only `account_id`.
+  - The message is `<config sha> <subject> (make-it-so <sha>)`, or just `<sha> <subject>` when both are this repo, within wrangler's 100 characters.
+  - It uploads the `wrangler.json` the build wrote.
+- **`mis wr`:** it refuses `deploy` and `versions upload`, since those need the build. It adds `-c .mis/wrangler.json` unless given another config.
+- **Tests:** their merged config is written to `dev/.mis/test/`, apart from the `.dev.vars` that `mis dev` links. `test/merge.test.ts` covers the merge, the refusals and `deployProblems`. Checked that removing the owned-key refusal fails two of its tests.
+- **In this repo:**
+  - `scripts/deploy`, `scripts/wr`, `vite.config.ts` and `src/vite.ts` are gone.
+  - `pnpm mis …` runs the CLI, and `pnpm dev` is `mis dev dev`.
+  - `dev/wrangler.jsonc` and `deployments/epc/wrangler.jsonc` hold only the org's part. EPC's spells out its database and bucket names, since a live deployment's names mustn't follow a change of default.
+  - The build tools are `dependencies`, and `package.json` has `bin` and `files`.
+- **EPC parity**, checked now because EPC's file changed shape here:
+  - `pnpm mis deploy deployments/epc --dry-run` builds a Worker bundle and client assets byte-identical to the old `scripts/deploy epc`'s.
+  - The built Worker config differs only in paths and `dev.enable_containers`.
+  - The dry run lists the same bindings and container.
+- **Acceptance so far:**
+  - **Scratch repo:** `~/c/rac/mis-scratch`, with make-it-so installed from a `pnpm pack` tarball (runtime dependencies only), stands in until the commits are on GitHub. There:
+    - `mis dev` serves, signs in and shows sites;
+    - `mis deploy --dry-run` builds, sandbox image included;
+    - nothing is written under `node_modules`.
+  - **Refusals:** each one fired from it: placeholder ids, uncommitted changes, an unpinned make-it-so, a linked checkout with uncommitted changes, an org key make-it-so owns, a non-600 `.envrc`, and `mis wr -- deploy`.
+  - **Still to do:** the same from a GitHub pin.
+
 ### Phase 2: HCCS's config repo (hccs-www session, as the first outside user)
 
 - **Who:** the hccs-www session builds `~/c/hccs/mis` from `deployments/hccs/` with the Phase 1 CLI. It reports any gaps back as specs here, per principle 3.
@@ -63,8 +105,8 @@ These repos can be public: nothing in them is a credential. Cloudflare account a
 
 - EPC's session moves `deployments/epc/` to `~/c/epc/mis` and creates the public `embankmentjc/mis`. EPC owns its site and its use of make-it-so. This session hands over what it knows about the live deployment and deletes `deployments/` once the move works.
 - EPC is live, so nothing the deployment names may change: Worker `make-it-so`, D1 `make-it-so-auth` and `make-it-so`, R2 `make-it-so-uploads`, container `make-it-so-runner`, route `mis.embankment.org`, the senders.
-  - Make `make-it-so-runner` make-it-so's default container name. `dev/` currently uses `runner`, which doesn't matter for an example.
-- Before the first real deploy from the new repo, compare `mis deploy --dry-run`'s generated Worker config with `scripts/deploy epc --dry-run`'s. They should differ only in paths.
+  - `make-it-so-runner` is make-it-so's default container name (Phase 1).
+- Before the first real deploy from the new repo, compare its `mis deploy --dry-run` build with `pnpm mis deploy deployments/epc --dry-run`'s here (Phase 1 already compared that with the old `scripts/deploy epc`). They should differ only in paths.
 - After the deploy, check sign-in and a session start on mis.embankment.org. Then delete `deployments/`. Older commits keep it, which is fine: Ryan accepted those ids being public when the repo was published.
 
 ## Implementation Notes

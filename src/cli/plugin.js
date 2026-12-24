@@ -1,19 +1,26 @@
+// @ts-check
 /**
  * Vite plugin providing `virtual:make-it-so/config`: a deployment's `make-it-so.jsonc`, parsed and validated at build
  * time, so a bad config fails the build (or the dev server) rather than requests. A dev server's links lead to itself
  * rather than to the deployment's `url`, which also keeps its email in the log (`mailFor`).
+ *
+ * `parseConfig` is `src/config.ts`'s, passed in because this file runs in Node, which won't load TypeScript from
+ * `node_modules` (`mis` loads it through Vite's `runnerImport`).
  */
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
-import type { Plugin } from 'vite'
-import { parseConfig } from './config'
 
 const ID = 'virtual:make-it-so/config'
 const RESOLVED = `\0${ID}`
 
-export function makeItSoConfig({ path }: { path: string }): Plugin {
+/**
+ * @param {{ path: string, parseConfig: (text: string) => object }} options
+ * @returns {import('vite').Plugin}
+ */
+export function makeItSoConfig({ path, parseConfig }) {
   const file = resolve(path)
-  let devUrl: string | null = null
+  /** @type {string | null} */
+  let devUrl = null
   return {
     name: 'make-it-so-config',
     configResolved(c) {
