@@ -171,6 +171,6 @@ EPC's session found that a pin by commit doesn't pin make-it-so's dependencies. 
 ## Decisions (Ryan, 2026-12-23)
 
 1. **Repos:** public `hudcostreets/mis` and `embankmentjc/mis`, created when their phase gets there, by the session that owns each. Named `<org>/.make-it-so` from 2026-12-25 (Ryan).
-2. **HCCS's host:** `mis.hccs.dev` for now (`edit.hccs.dev` since 2026-12-25). Once hudcostreets.org's DNS is on Cloudflare, it can move to `dev.hudcostreets.org` or `mis.hudcostreets.org`; `routes` can hold both during the switch.
+2. **HCCS's host:** `mis.hccs.dev` for now (`edit.hccs.dev` since 2026-12-25). Once hudcostreets.org's DNS is on Cloudflare, it can move to `dev.hudcostreets.org` or `mis.hudcostreets.org` (`edit.hudcostreets.org`, since the move to `edit.`); `routes` can hold both during the switch.
 3. **Worker name:** `make-it-so`, as the default. Worker names are per account, so orgs never clash. One name everywhere keeps the README's commands and the dashboard the same for every org.
 4. **EPC's move:** EPC's session does it.

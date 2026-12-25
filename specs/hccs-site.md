@@ -43,7 +43,7 @@ Also out of reach: `originals/` (unserved originals, DVX-tracked: Jack's design 
 ## Open items (on the HCCS side; for awareness)
 
 - Domains: hudcostreets.org's DNS is on Google Domains (A records → Squarespace). Ryan will move it to Cloudflare later (2026-12-06). Meanwhile the site lives at `new.hccs.dev`: `hccs.dev` is already a Cloudflare zone in the HCCS account.
-  - Editors' entry point, recommended: `dev.hudcostreets.org`, after the DNS move. Members sign in there, so it should be the org's own domain. Nothing needs it before make-it-so is deployed for HCCS.
+  - Editors' entry point: `edit.hccs.dev` since 2026-12-25 (from `hudcostreets/.make-it-so`), like EPC's `edit.embankment.org`. After the DNS move, `edit.hudcostreets.org`: members sign in there, so it should be the org's own domain.
   - The earlier partial port (`~/c/hccs/hccs.dev/org/`) was removed from that repo 2026-12-08. Its Cloudflare leftovers still exist, pending Ryan's OK to delete: Pages project `hccs-www-dev`, the `dev.www.hccs.dev` CNAME, the "org-site preview deploy" token, and `hudcostreets/hccs.dev`'s `org-preview` environment.
 - Deploys (2026-12-08): GitHub Actions build/deploy splits per `specs/build-isolation.md`; the site's README (Deploys) has the details.
   - `preview-build.yml` + `preview-deploy.yml` on `hudcostreets/www-dev`: every branch becomes a `hccs-www-preview` version aliased by branch, `https://<branch>-hccs-www-preview.hccs-ctbk.workers.dev`, linked from the commit's `preview` status.
