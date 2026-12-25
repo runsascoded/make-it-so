@@ -748,6 +748,51 @@ describe('participants', () => {
     ]).toEqual([{ status: 202, body: { status: 'started' } }, ED, true])
   })
 
+  it("hides a site's sessions from members with no role on it, even once they're added to one", async () => {
+    // EPC's board site beside its website: a board member adds a website publisher to a board session.
+    await allow(ED, ['events:propose', 'www:propose'])
+    await allow(PUB, ['www:approve'])
+    const [ed, pub] = [await signIn(ED), await signIn(PUB)]
+    const up = await upload(ed, PNG, 'image/png', 'minutes.png', 'events')
+    const created = await json('/api/sites/events/sessions', { method: 'POST', body: { prompt: 'Post the minutes', attachments: [up.body.id] }, cookie: ed, config: MEMBERS })
+    const id = created.body.session.id
+    expect((await json(`/api/sites/events/sessions/${id}/participants`, { method: 'POST', body: { email: PUB }, cookie: ed, config: MEMBERS })).status).toBe(200)
+    const as = (cookie: string) => async (path: string, method = 'GET', body?: unknown) => (await call(path, { method, body, cookie, config: MEMBERS })).status
+    const [byEd, byPub] = [as(ed), as(pub)]
+    const session = `/api/sites/events/sessions/${id}`
+    // Being in it shares its email replies with them (`replyToTurn` copies every participant), but not its pages.
+    expect([
+      (await json('/api/sites', { cookie: pub, config: MEMBERS })).body.map((s: { id: string }) => s.id),
+      (await json('/api/sites/www', { cookie: pub, config: MEMBERS })).body,
+      await byPub('/api/sites/events'),
+      await byPub(session),
+      await byPub(`/api/sites/www/sessions/${id}`),
+      await byPub(`${session}/messages`, 'POST', { text: 'Me too' }),
+      await byPub(`${session}/run`, 'POST', {}),
+      await byPub(`${session}/participants`, 'POST', { email: ED2 }),
+      await byPub(`${session}/participants/${encodeURIComponent(PUB)}`, 'DELETE'),
+      await byPub(`/api/sites/events/uploads/${up.body.id}`),
+      await byPub(`/api/sites/www/uploads/${up.body.id}`),
+      // Its starter, with a role on the site, sees it all.
+      await byEd(session),
+      await byEd(`/api/sites/events/uploads/${up.body.id}`),
+    ]).toEqual([
+      ['www'],
+      { site: { id: 'www', name: 'www', url: 'https://www.example.org', role: 'approve' }, sessions: [], proposals: [] },
+      404,
+      404,
+      404,
+      404,
+      404,
+      404,
+      404,
+      404,
+      404,
+      200,
+      200,
+    ])
+  })
+
   it("lets prompters add people, up to 10 and never make-it-so's own address; admins remove anyone, prompters anyone but its starter, and anyone themselves", async () => {
     await allow(ED, ['www:propose'])
     await allow(ED2, ['www:propose'])
