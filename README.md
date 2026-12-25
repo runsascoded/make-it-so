@@ -2,7 +2,7 @@
 
 Agent-editable websites, self-hosted per organization on Cloudflare: an org's members sign in on its site, tell an agent what to change, review a preview, and a publisher approves it. "mis" for short.
 
-Design and status: [`specs/make-it-so.md`](specs/make-it-so.md). Built so far: slice 1, the controller skeleton (sign-in, per-site roles, site config, the database, and a UI for sites, sessions and members), and most of slice 2, the runner (a sandbox container per session running Claude Code, its egress proxy and metering, and the check on what it changes), sessions started by email ([`specs/email-sessions.md`](specs/email-sessions.md)), and sessions several people take part in ([`specs/done/session-participants.md`](specs/done/session-participants.md)). EPC's deployment (`deployments/epc/`) runs at https://mis.embankment.org.
+Design and status: [`specs/make-it-so.md`](specs/make-it-so.md). Built so far: slice 1, the controller skeleton (sign-in, per-site roles, site config, the database, and a UI for sites, sessions and members), and most of slice 2, the runner (a sandbox container per session running Claude Code, its egress proxy and metering, and the check on what it changes), sessions started by email ([`specs/email-sessions.md`](specs/email-sessions.md)), and sessions several people take part in ([`specs/done/session-participants.md`](specs/done/session-participants.md)). EPC's deployment ([`embankmentjc/mis`](https://github.com/embankmentjc/mis)) runs at https://edit.embankment.org.
 
 ## Local development
 
@@ -41,13 +41,13 @@ AI_GATEWAY_TOKEN=…
 
 and, to commit each turn's accepted changes to the proposal's branch and open its PR, `GITHUB_TOKEN`: a fine-grained token with Contents and Pull requests write on the site's private repo (until the GitHub App in slice 4). The sandbox clones private repos with it too, read-only; `GIT_READ_TOKEN` overrides that with a read-only token. None of these reach the container: its outbound proxy and the controller add them.
 
-`MIS_CONFIG` runs another deployment's config against the same local Worker, e.g. EPC's:
+`MIS_CONFIG` runs another deployment's config against the same local Worker, e.g. EPC's, from a checkout of `embankmentjc/mis` beside this one:
 
 ```bash
-MIS_CONFIG=deployments/epc/make-it-so.jsonc MIS_CONTAINERS=1 pnpm dev
+MIS_CONFIG=../epc-mis/make-it-so.jsonc MIS_CONTAINERS=1 pnpm dev
 ```
 
-Without Docker here, run it on a Linux VM that has it (e.g. an [exe.dev] VM): `scripts/devbox setup <host>` installs Node and pnpm there if missing, pushes `main` over SSH, copies `dev/.dev.vars` and installs; `scripts/devbox start <host>` starts the dev server with containers (EPC's config by default); `scripts/devbox tunnel <host>` serves it at http://127.0.0.1:4160, where dev sign-in works.
+Without Docker here, run it on a Linux VM that has it (e.g. an [exe.dev] VM): `scripts/devbox setup <host>` installs Node and pnpm there if missing, pushes `main` over SSH, copies `dev/.dev.vars` and installs; `scripts/devbox start <host> [config]` starts the dev server with containers (the dev deployment's config, or a `make-it-so.jsonc` path on the VM); `scripts/devbox tunnel <host>` serves it at http://127.0.0.1:4160, where dev sign-in works.
 
 ## Deploying
 
@@ -76,7 +76,7 @@ mis wr -- <args>       # wrangler as the org's login (.envrc), on the merged Wor
 mis lock               # pin make-it-so's dependencies to its lockfile; then `pnpm install`
 ```
 
-Each takes the deployment's directory, defaulting to the current one; in this repo, `pnpm mis …` runs the same CLI (e.g. `pnpm mis deploy deployments/epc`, until EPC's deployment moves to its own repo). A real deploy refuses uncommitted changes, database ids that are missing or placeholders, a make-it-so that isn't pinned by full commit SHA, and dependencies that differ from make-it-so's lockfile (`mis dev` and dry runs only warn). The version's message names the config repo's commit and make-it-so's. To work on make-it-so and a config repo together, point the config repo at a checkout (`pds l make-it-so`); a deploy then needs that checkout clean too.
+Each takes the deployment's directory, defaulting to the current one; in this repo, `pnpm mis …` runs the same CLI. A real deploy refuses uncommitted changes, database ids that are missing or placeholders, a make-it-so that isn't pinned by full commit SHA, and dependencies that differ from make-it-so's lockfile (`mis dev` and dry runs only warn). The version's message names the config repo's commit and make-it-so's. To work on make-it-so and a config repo together, point the config repo at a checkout (`pds l make-it-so`); a deploy then needs that checkout clean too.
 
 The account needs the Workers Paid plan for containers. `mis wr` and `mis deploy` run wrangler with the API token in the deployment's `.envrc` (refused unless it's mode 600), or else the wrangler profile named by `WRANGLER_PROFILE`, dropping the shell's own `CLOUDFLARE_*`; with neither, they refuse rather than fall back to wrangler's global login. An account-owned token needs Workers Scripts, D1, Workers R2 Storage, Containers and Cloudchamber edit and Account Settings read on the account, and Workers Routes edit and Zone read on the site's zone; without DNS edit it can't touch the zone's other records. The first time:
 

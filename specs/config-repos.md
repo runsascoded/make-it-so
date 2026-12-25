@@ -1,6 +1,6 @@
 # Deploy from an org's config repo
 
-From the hccs-www session, 2026-12-23. Status: agreed with Ryan the same day (Decisions). Phase 1 done (`ca8b72d`, 2026-12-23), with a follow-up pinning make-it-so's dependencies (2026-12-24). Phase 2 done (`hudcostreets/mis`, 2026-12-24), short of HCCS's real deploy, which waits on Ryan's steps. Phase 3 is under way in EPC's session. It is the first part of slice 7 (`mis init` / `mis up`): enough to deploy from outside this repo, not the full reconciler.
+From the hccs-www session, 2026-12-23. Status: agreed with Ryan the same day (Decisions). Phase 1 done (`ca8b72d`, 2026-12-23), with a follow-up pinning make-it-so's dependencies (2026-12-24). Phase 2 done (`hudcostreets/mis`, 2026-12-24), short of HCCS's real deploy, which waits on Ryan's steps. Phase 3 done (`embankmentjc/mis`, 2026-12-24) but for a session start on EPC's new host. It is the first part of slice 7 (`mis init` / `mis up`): enough to deploy from outside this repo, not the full reconciler.
 
 ## Context
 
@@ -138,6 +138,12 @@ EPC's session found that a pin by commit doesn't pin make-it-so's dependencies. 
   - `make-it-so-runner` is make-it-so's default container name (Phase 1).
 - Before the first real deploy from the new repo, compare its `mis deploy --dry-run` build with `pnpm mis deploy deployments/epc --dry-run`'s here (Phase 1 already compared that with the old `scripts/deploy epc`). They should differ only in paths.
 - After the deploy, check sign-in and a session start on mis.embankment.org. Then delete `deployments/`. Older commits keep it, which is fine: Ryan accepted those ids being public when the repo was published.
+- **Done (2026-12-24):**
+  - EPC's session built `embankmentjc/mis` from `deployments/epc/` (`dcd1d42`) and deployed it (version `3ba9b3a6`, no migrations). Its dry run matched this repo's: the client byte for byte, the Worker after normalizing paths.
+  - Re-pinned to `f2d2026` with `mis lock` (`ebb3200`).
+  - On 2026-12-25 it moved, by config alone, to `edit.embankment.org` (`295d253`, version `5a9a1de8`): the site's address `site@edit.embankment.org`, sign-in codes from `signin@edit.embankment.org`. mis.embankment.org's custom domain is gone; Ryan didn't need its one old thread.
+  - `deployments/` is deleted here.
+  - Still to confirm: sign-in and a session start on edit.embankment.org.
 
 ## Implementation Notes
 

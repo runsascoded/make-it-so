@@ -1,5 +1,4 @@
 import { describe, expect, it } from 'vitest'
-import epcConfig from '../deployments/epc/make-it-so.jsonc?raw'
 import devConfig from '../dev/make-it-so.jsonc?raw'
 import { ConfigError, parseConfig, validateConfig } from '../src/config'
 
@@ -65,35 +64,6 @@ describe('parseConfig', () => {
       },
       sessions: { prompters: 'starter' },
     })
-  })
-
-  it("parses EPC's deployment", () => {
-    const { sites, ...rest } = parseConfig(epcConfig)
-    const { prompt, ...www } = sites.www
-    expect([rest, Object.keys(sites), www, prompt.split('. ')[0]]).toEqual([
-      { org: 'Embankment Preservation Coalition', url: 'https://mis.embankment.org', admins: ['ryan@embankment.org'], loginHost: null, sessions: { prompters: 'members' } },
-      ['www'],
-      {
-        name: 'embankment.org',
-        url: 'https://embankment.org',
-        repos: { private: 'embankmentjc/www-dev', public: 'embankmentjc/www' },
-        base: 'main',
-        editable: [
-          { prefix: 'pages/', ext: ['.ts', '.tsx', '.css', '.scss', '.json'] },
-          { prefix: 'components/', ext: ['.ts', '.tsx', '.css', '.scss'] },
-          { prefix: 'public/images/', ext: ['.jpg', '.jpeg', '.png', '.webp', '.gif', '.avif', '.pdf'] },
-          { prefix: 'public/pdf/', ext: ['.pdf'] },
-          { prefix: 'public/css/', ext: ['.css'] },
-        ],
-        commands: { install: 'pnpm install', dev: 'pnpm dev', build: 'pnpm run build:cf', test: 'pnpm test' },
-        preview: 'workers-builds',
-        previewHost: 'epc-www-preview.ryan-b49.workers.dev',
-        model: 'claude-opus-5-5',
-        limits: { proposalsPerDay: 10, usdPerDay: 10 },
-        email: { address: 'www@mis.embankment.org' },
-      },
-      "You edit the Embankment Preservation Coalition's website, embankment.org, for its board and volunteers",
-    ])
   })
 
   it('lowercases admins and trims a login host issuer', () => {
