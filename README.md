@@ -91,7 +91,7 @@ mkit wr -- secret put SESSION_SECRET            # and the others in src/worker/e
 
 Until `SESSION_SECRET` is set, the Worker answers everything with 503. For a site's email, add an Email Routing rule sending its exact address to the Worker, and turn on subaddressing in Email Routing's settings, since replies go to `<address>+<session>@…`.
 
-A deployment from before uploads moved to R2 (migration `0007`) needs the bucket created, and its token's R2 edit, before its next deploy; its earlier uploads stay in D1, and are still served from there. Docker builds the sandbox image; without it here, use a VM's: `DOCKER_HOST=ssh://<host> mis deploy`.
+A deployment from before uploads moved to R2 (migration `0007`) needs the bucket created, and its token's R2 edit, before its next deploy; its earlier uploads stay in D1, and are still served from there. Docker builds the sandbox image; without it here, use a VM's: `DOCKER_HOST=ssh://<host> mkit deploy`.
 
 [exe.dev]: https://exe.dev
 [`hudcostreets/.make-it-so`]: https://github.com/hudcostreets/.make-it-so
