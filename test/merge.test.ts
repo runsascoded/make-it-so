@@ -191,8 +191,8 @@ describe('deployProblems', () => {
     const d1 = [{ binding: 'AUTH_DB', database_id: '00000000-0000-4000-8000-000000000001' }]
     expect(deployProblems(mergeWorkerConfig({ d1_databases: d1 }, paths))).toEqual([
       "`account_id` isn't set: pin the org's account, so a shell set up for another account can't deploy there",
-      '`d1_databases` AUTH_DB has no real `database_id`: create the database first (`mis wr <dir> -- d1 create make-it-so-auth`)',
-      '`d1_databases` DB has no real `database_id`: create the database first (`mis wr <dir> -- d1 create make-it-so`)',
+      '`d1_databases` AUTH_DB has no real `database_id`: create the database first (`mkit wr <dir> -- d1 create make-it-so-auth`)',
+      '`d1_databases` DB has no real `database_id`: create the database first (`mkit wr <dir> -- d1 create make-it-so`)',
     ])
   })
 })

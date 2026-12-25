@@ -6,7 +6,7 @@
   "type": "module",
   "devPort": 4158,
   "bin": {
-    "mis": "./bin/mis.js"
+    "mkit": "./bin/mkit.js"
   },
   "files": [
     "bin",
@@ -21,11 +21,11 @@
     "./worker": "./src/worker/index.ts"
   },
   "scripts": {
-    "dev": "node bin/mis.js dev dev",
-    "mis": "node bin/mis.js",
+    "dev": "node bin/mkit.js dev dev",
+    "mkit": "node bin/mkit.js",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "vitest run",
-    "clean": "rm -rf dev/.mis/vite dev/.mis/dist"
+    "clean": "rm -rf dev/.mkit/vite dev/.mkit/dist"
   },
   "packageManager": "pnpm@10.18.1",
   "dependencies": {

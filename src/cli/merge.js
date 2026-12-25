@@ -5,7 +5,7 @@
  * which holds everything tied to its code. `mergeWorkerConfig` joins them, refusing any key the org sets that
  * make-it-so owns, rather than letting one side silently win (`specs/config-repos.md`).
  *
- * Plain JavaScript, with types checked through JSDoc: the `mis` CLI runs it from `node_modules`, where Node won't strip
+ * Plain JavaScript, with types checked through JSDoc: the `mkit` CLI runs it from `node_modules`, where Node won't strip
  * TypeScript.
  */
 
@@ -118,7 +118,7 @@ export function mergeWorkerConfig(org, paths, file = 'wrangler.jsonc') {
         images: { runner: { dockerfile: paths.dockerfile } },
       },
     ],
-    // Containers need Docker, so they're opt-in locally (`MIS_CONTAINERS=1 mis dev`); deploys don't read this.
+    // Containers need Docker, so they're opt-in locally (`MKIT_CONTAINERS=1 mkit dev`); deploys don't read this.
     dev: { enable_containers: false },
     observability: { enabled: true },
     ...others,
@@ -170,7 +170,7 @@ export function deployProblems(merged) {
   for (const db of /** @type {Record<string, unknown>[]} */ (merged.d1_databases)) {
     const id = db.database_id
     if (typeof id !== 'string' || !id || PLACEHOLDER.test(id))
-      problems.push(`\`d1_databases\` ${db.binding} has no real \`database_id\`: create the database first (\`mis wr <dir> -- d1 create ${db.database_name}\`)`)
+      problems.push(`\`d1_databases\` ${db.binding} has no real \`database_id\`: create the database first (\`mkit wr <dir> -- d1 create ${db.database_name}\`)`)
   }
   return problems
 }

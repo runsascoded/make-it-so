@@ -1,6 +1,6 @@
 # make-it-so
 
-Agent-editable websites, self-hosted per organization on Cloudflare: an org's members sign in on its site, tell an agent what to change, review a preview, and a publisher approves it. "mis" for short.
+Agent-editable websites, self-hosted per organization on Cloudflare: an org's members sign in on its site, tell an agent what to change, review a preview, and a publisher approves it. "mkit" for short.
 
 Design and status: [`specs/make-it-so.md`](specs/make-it-so.md). Built so far: slice 1, the controller skeleton (sign-in, per-site roles, site config, the database, and a UI for sites, sessions and members), and most of slice 2, the runner (a sandbox container per session running Claude Code, its egress proxy and metering, and the check on what it changes), sessions started by email ([`specs/email-sessions.md`](specs/email-sessions.md)), and sessions several people take part in ([`specs/done/session-participants.md`](specs/done/session-participants.md)). EPC's deployment ([`embankmentjc/mis`](https://github.com/embankmentjc/mis)) runs at https://edit.embankment.org.
 
@@ -10,7 +10,7 @@ Design and status: [`specs/make-it-so.md`](specs/make-it-so.md). Built so far: s
 
 ```bash
 pnpm install
-pnpm dev          # `mis dev dev`: migrates the local D1 databases (in dev/.mis/state), then serves http://localhost:4158
+pnpm dev          # `mkit dev dev`: migrates the local D1 databases (in dev/.mkit/state), then serves http://localhost:4158
 ```
 
 `dev/.dev.vars` (untracked, mode 600) needs:
@@ -30,7 +30,7 @@ pnpm test         # vitest in workerd, against real D1
 
 ### Running the agent
 
-Session sandboxes are containers, which need Docker, so they're off by default: without them, a session's Start fails with a note in its chat. To run the agent locally, start Docker and run `MIS_CONTAINERS=1 pnpm dev` (the first start builds `runner/Dockerfile`). `dev/.dev.vars` then also needs model access, either directly or through AI Gateway:
+Session sandboxes are containers, which need Docker, so they're off by default: without them, a session's Start fails with a note in its chat. To run the agent locally, start Docker and run `MKIT_CONTAINERS=1 pnpm dev` (the first start builds `runner/Dockerfile`). `dev/.dev.vars` then also needs model access, either directly or through AI Gateway:
 
 ```
 ANTHROPIC_API_KEY=…
@@ -41,10 +41,10 @@ AI_GATEWAY_TOKEN=…
 
 and, to commit each turn's accepted changes to the proposal's branch and open its PR, `GITHUB_TOKEN`: a fine-grained token with Contents and Pull requests write on the site's private repo (until the GitHub App in slice 4). The sandbox clones private repos with it too, read-only; `GIT_READ_TOKEN` overrides that with a read-only token. None of these reach the container: its outbound proxy and the controller add them.
 
-`MIS_CONFIG` runs another deployment's config against the same local Worker, e.g. EPC's, from a checkout of `embankmentjc/mis` beside this one:
+`MKIT_CONFIG` runs another deployment's config against the same local Worker, e.g. EPC's, from a checkout of `embankmentjc/mis` beside this one:
 
 ```bash
-MIS_CONFIG=../epc-mis/make-it-so.jsonc MIS_CONTAINERS=1 pnpm dev
+MKIT_CONFIG=../epc-mis/make-it-so.jsonc MKIT_CONTAINERS=1 pnpm dev
 ```
 
 Without Docker here, run it on a Linux VM that has it (e.g. an [exe.dev] VM): `scripts/devbox setup <host>` installs Node and pnpm there if missing, pushes `main` over SSH, copies `dev/.dev.vars` and installs; `scripts/devbox start <host> [config]` starts the dev server with containers (the dev deployment's config, or a `make-it-so.jsonc` path on the VM); `scripts/devbox tunnel <host>` serves it at http://127.0.0.1:4160, where dev sign-in works.
@@ -56,37 +56,37 @@ A deployment is a directory holding an org's `make-it-so.jsonc` and `wrangler.js
 ```
 make-it-so.jsonc     the deployment's config
 wrangler.jsonc       the org's Cloudflare settings only (below)
-package.json         {"dependencies": {"make-it-so": "github:runsascoded/make-it-so#<full sha>"}, "scripts": {"mis": "mis"}}
-pnpm-workspace.yaml  onlyBuiltDependencies: esbuild, workerd, @parcel/watcher; and `overrides`, written by `mis lock`
+package.json         {"dependencies": {"make-it-so": "github:runsascoded/make-it-so#<full sha>"}, "scripts": {"mkit": "mkit"}}
+pnpm-workspace.yaml  onlyBuiltDependencies: esbuild, workerd, @parcel/watcher; and `overrides`, written by `mkit lock`
 pnpm-lock.yaml
 .envrc               export CLOUDFLARE_API_TOKEN=… (mode 600, never committed)
 ```
 
-The `mis` script makes `pnpm mis deploy` work, since `pnpm deploy` is one of pnpm's own commands.
+The `mkit` script makes `pnpm mkit deploy` work, since `pnpm deploy` is one of pnpm's own commands.
 
-A pin by commit doesn't pin make-it-so's dependencies: pnpm resolves them afresh in the config repo, within their ranges, so a fresh install builds with newer ones than make-it-so was tested with. make-it-so ships its `pnpm-lock.yaml`, and `mis lock` writes `overrides` matching it into the config repo's `pnpm-workspace.yaml`, replacing any there. Run it after each change of pin, then `pnpm install`, and commit both files.
+A pin by commit doesn't pin make-it-so's dependencies: pnpm resolves them afresh in the config repo, within their ranges, so a fresh install builds with newer ones than make-it-so was tested with. make-it-so ships its `pnpm-lock.yaml`, and `mkit lock` writes `overrides` matching it into the config repo's `pnpm-workspace.yaml`, replacing any there. Run it after each change of pin, then `pnpm install`, and commit both files.
 
-The org's `wrangler.jsonc` sets only what the org owns: `account_id`, `routes`, `send_email`, `vars`, its D1 databases' `database_name` and `database_id` (bindings `AUTH_DB` and `DB`), its R2 `bucket_name` (`UPLOADS`), and optionally `name`. `mis` adds make-it-so's part (its code, bindings, assets and sandbox container) and refuses a file that sets any of it. The Worker, databases and bucket default to `make-it-so`, `make-it-so-auth`, `make-it-so` and `make-it-so-uploads`. What `mis` generates goes in the directory's `.mis/`, which ignores itself.
+The org's `wrangler.jsonc` sets only what the org owns: `account_id`, `routes`, `send_email`, `vars`, its D1 databases' `database_name` and `database_id` (bindings `AUTH_DB` and `DB`), its R2 `bucket_name` (`UPLOADS`), and optionally `name`. `mkit` adds make-it-so's part (its code, bindings, assets and sandbox container) and refuses a file that sets any of it. The Worker, databases and bucket default to `make-it-so`, `make-it-so-auth`, `make-it-so` and `make-it-so-uploads`. What `mkit` generates goes in the directory's `.mkit/`, which ignores itself.
 
 ```bash
-mis dev                # migrate the local databases, then serve http://localhost:4158 (secrets in .dev.vars)
-mis deploy --dry-run   # build everything; upload and migrate nothing
-mis deploy             # migrate both databases, build, and upload the committed code
-mis wr -- <args>       # wrangler as the org's login (.envrc), on the merged Worker config
-mis lock               # pin make-it-so's dependencies to its lockfile; then `pnpm install`
+mkit dev                # migrate the local databases, then serve http://localhost:4158 (secrets in .dev.vars)
+mkit deploy --dry-run   # build everything; upload and migrate nothing
+mkit deploy             # migrate both databases, build, and upload the committed code
+mkit wr -- <args>       # wrangler as the org's login (.envrc), on the merged Worker config
+mkit lock               # pin make-it-so's dependencies to its lockfile; then `pnpm install`
 ```
 
-Each takes the deployment's directory, defaulting to the current one; in this repo, `pnpm mis …` runs the same CLI. A real deploy refuses uncommitted changes, database ids that are missing or placeholders, a make-it-so that isn't pinned by full commit SHA, and dependencies that differ from make-it-so's lockfile (`mis dev` and dry runs only warn). The version's message names the config repo's commit and make-it-so's. To work on make-it-so and a config repo together, point the config repo at a checkout (`pds l make-it-so`); a deploy then needs that checkout clean too.
+Each takes the deployment's directory, defaulting to the current one; in this repo, `pnpm mkit …` runs the same CLI. A real deploy refuses uncommitted changes, database ids that are missing or placeholders, a make-it-so that isn't pinned by full commit SHA, and dependencies that differ from make-it-so's lockfile (`mkit dev` and dry runs only warn). The version's message names the config repo's commit and make-it-so's. To work on make-it-so and a config repo together, point the config repo at a checkout (`pds l make-it-so`); a deploy then needs that checkout clean too.
 
-The account needs the Workers Paid plan for containers. `mis wr` and `mis deploy` run wrangler with the API token in the deployment's `.envrc` (refused unless it's mode 600), or else the wrangler profile named by `WRANGLER_PROFILE`, dropping the shell's own `CLOUDFLARE_*`; with neither, they refuse rather than fall back to wrangler's global login. An account-owned token needs Workers Scripts, D1, Workers R2 Storage, Containers and Cloudchamber edit and Account Settings read on the account, and Workers Routes edit and Zone read on the site's zone; without DNS edit it can't touch the zone's other records. The first time:
+The account needs the Workers Paid plan for containers. `mkit wr` and `mkit deploy` run wrangler with the API token in the deployment's `.envrc` (refused unless it's mode 600), or else the wrangler profile named by `WRANGLER_PROFILE`, dropping the shell's own `CLOUDFLARE_*`; with neither, they refuse rather than fall back to wrangler's global login. An account-owned token needs Workers Scripts, D1, Workers R2 Storage, Containers and Cloudchamber edit and Account Settings read on the account, and Workers Routes edit and Zone read on the site's zone; without DNS edit it can't touch the zone's other records. The first time:
 
 ```bash
-mis wr -- d1 create make-it-so-auth            # put both databases' ids in wrangler.jsonc
-mis wr -- d1 create make-it-so
-mis wr -- r2 bucket create make-it-so-uploads  # members' uploaded files; D1 has their records
-mis wr -- email sending enable <mail domain>   # needs Email Sending edit; otherwise onboard the domain in the dashboard
-mis deploy
-mis wr -- secret put SESSION_SECRET            # and the others in src/worker/env.ts
+mkit wr -- d1 create make-it-so-auth            # put both databases' ids in wrangler.jsonc
+mkit wr -- d1 create make-it-so
+mkit wr -- r2 bucket create make-it-so-uploads  # members' uploaded files; D1 has their records
+mkit wr -- email sending enable <mail domain>   # needs Email Sending edit; otherwise onboard the domain in the dashboard
+mkit deploy
+mkit wr -- secret put SESSION_SECRET            # and the others in src/worker/env.ts
 ```
 
 Until `SESSION_SECRET` is set, the Worker answers everything with 503. For a site's email, add an Email Routing rule sending its exact address to the Worker, and turn on subaddressing in Email Routing's settings, since replies go to `<address>+<session>@…`.

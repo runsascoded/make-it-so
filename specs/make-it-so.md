@@ -36,7 +36,7 @@ Nothing combines editors without GitHub accounts, an existing custom codebase, a
 
 1. **Repo** `runsascoded/make-it-so` (public, created 2026-12-23).
 2. **Per-org deployment, no shared infrastructure.** Each org has its own Cloudflare account (Workers Paid, $5/month, is assumed), Resend account, Anthropic organization, and sign-in. Nothing assumes global state shared across orgs.
-3. **Deployed and operated, from a pinned release.** An org's config repo pins a make-it-so release, the way apps pin `@open-athena/auth`. `mis init` scaffolds it, `mis up` reconciles its infrastructure, and upgrading is bumping the pin and re-running `mis up` (see Operating). make-it-so uses `@open-athena/auth` and `prvw` the same way: as a user, not a fork. Gaps found in either go upstream as specs in those repos.
+3. **Deployed and operated, from a pinned release.** An org's config repo pins a make-it-so release, the way apps pin `@open-athena/auth`. `mkit init` scaffolds it, `mkit up` reconciles its infrastructure, and upgrading is bumping the pin and re-running `mkit up` (see Operating). make-it-so uses `@open-athena/auth` and `prvw` the same way: as a user, not a fork. Gaps found in either go upstream as specs in those repos.
 4. **A private working repo; the public repo gets what goes live.** Each site's working repo is private (`<org>/www-dev`), so iteration, discarded ideas and draft copy stay private. The public repo receives `main` exactly, with intermediate commits and request text already gone because `main` only takes clean squash merges, and production deploys from it (see Publishing). Some sites stay private entirely.
 5. **Proposals sync both ways with PRs.** Each proposal is backed by a PR in the private repo. Agent changes are pushed to it; a developer's commits and comments on it show up in the proposal.
 6. **Setup is IaC plus agent skills.** Scripts and APIs where they exist; Claude Code skills that drive the browser for console-only steps.
@@ -234,26 +234,26 @@ Sources: [AI Gateway policies], [custom metadata], [AI Gateway rate limiting], [
 
 make-it-so is deployed and operated, not just installed. The org's config repo pins a release.
 
-- Landed (2026-12-23, `specs/config-repos.md` Phase 1): the `mis` CLI's `dev`, `deploy` and `wr`, run from a config repo (`make-it-so.jsonc`, the org's part of `wrangler.jsonc`, make-it-so pinned by commit). `mis` merges make-it-so's part of the Worker config into a generated file and refuses org keys it owns. `init` and `up` are still to come.
-- `mis init`: scaffold the config repo (`make-it-so.jsonc`, `wrangler.jsonc`), prompting for the org's sites.
-- `mis up`: reconcile infrastructure to the config, idempotently, with a dry run first. Re-run whenever the config or the pinned version changes. (Loom reconciles a declarative deployment manifest the same way.)
-- Upgrade: bump the pin, then `mis up`.
+- Landed (2026-12-23, `specs/config-repos.md` Phase 1): the `mkit` CLI's `dev`, `deploy` and `wr`, run from a config repo (`make-it-so.jsonc`, the org's part of `wrangler.jsonc`, make-it-so pinned by commit). `mkit` merges make-it-so's part of the Worker config into a generated file and refuses org keys it owns. `init` and `up` are still to come.
+- `mkit init`: scaffold the config repo (`make-it-so.jsonc`, `wrangler.jsonc`), prompting for the org's sites.
+- `mkit up`: reconcile infrastructure to the config, idempotently, with a dry run first. Re-run whenever the config or the pinned version changes. (Loom reconciles a declarative deployment manifest the same way.)
+- Upgrade: bump the pin, then `mkit up`.
 - Console-only steps are skill-guided pauses. `init` and `up` stop at them; a Claude Code skill drives the console in the right browser profile up to the final irreversible click (the `/tee` pattern) and reads back non-secret outputs; `up` resumes once the step's output exists. Secrets go straight from the console into `wrangler secret put`, never through chat.
 
 | Step | How |
 |---|---|
-| Cloudflare: Worker, Durable Objects, D1, R2, container image, rate limit bindings, migrations, secrets | `wrangler`, from `mis up` |
-| AI Gateway, its provider key (BYOK) and per-member Policies | Cloudflare API, from `mis up` (and on allowlist changes) |
+| Cloudflare: Worker, Durable Objects, D1, R2, container image, rate limit bindings, migrations, secrets | `wrangler`, from `mkit up` |
+| AI Gateway, its provider key (BYOK) and per-member Policies | Cloudflare API, from `mkit up` (and on allowlist changes) |
 | Preview domain: registration, zone, wildcard route | registration in the console (skill); zone and route by API |
 | Cloudflare API token (bootstrap) | console; skill tees it up for the user to click Create |
 | GitHub App | the App Manifest flow (one confirm click; Loom's `loom setup github-app` is the reference), then install on the org's repos |
-| Private and public repos, `main` ruleset (PR, squash only, approval check) | `gh` API, from `mis up` |
+| Private and public repos, `main` ruleset (PR, squash only, approval check) | `gh` API, from `mkit up` |
 | Builds: production from the public repo (branch builds off); `<site>-preview` from every branch of the private repo, with `env.preview` and its own D1 | `wrangler` for the preview Worker and D1; connecting a repo to Workers Builds, and Cloudflare's GitHub app's repo access, are console steps (skill) |
 | Sending domain + DNS | Cloudflare Email Service: `wrangler email sending enable` (or Resend, with `@open-athena/auth`'s provisioning script) |
 | Google OAuth client (optional) | console click-set; skill drives it, user clicks Create |
 | Login host clients, or the bundled broker and its clients | `@open-athena/auth` provider + `oa-client.mjs` |
 | Anthropic Console org, workspace, key, workspace rate limits | console; skill tees it up; spend limit via Admin API |
-| Allowlist: first publishers and editors | `mis` CLI or `<AllowlistPanel>` |
+| Allowlist: first publishers and editors | `mkit` CLI or `<AllowlistPanel>` |
 
 ## Prior art: Loom
 
@@ -298,7 +298,7 @@ Loom (`marin-community/loom`) is OA's session orchestrator for coding agents, li
   - Triggers authorized against the same allowlist as sign-in; repo write access isn't a grant.
 - **Scratch**: inbound attachments validated server-side (file count, per-file and total size, names). Artifacts are outbound.
 - **Settings precedence**: runtime override, then deployment default, then built-in default. A declarative deployment manifest reconciled on deploy.
-- Worth considering: the **operation registry**. One declaration per operation yields its REST route, schema, CLI command, MCP tool and authorization. In TypeScript that would be one schema-declared operation projected to a Hono route, the `mis` CLI and an MCP tool.
+- Worth considering: the **operation registry**. One declaration per operation yields its REST route, schema, CLI command, MCP tool and authorization. In TypeScript that would be one schema-declared operation projected to a Hono route, the `mkit` CLI and an MCP tool.
 
 **Doesn't fit:**
 
@@ -335,7 +335,7 @@ Loom (`marin-community/loom`) is OA's session orchestrator for coding agents, li
      - **The session Durable Object** (`src/worker/runner.ts`, bound as `RUNNERS`, one per session, container `runner`), stepping on alarms with its state in storage so a turn survives eviction: start the container → clone the private repo's base branch, branch `mis/<proposal>`, install → for each turn, claim the member's messages and start `mis-turn` detached (`setsid -f`; `claude --print` with stream-json in and out, `--session-id` then `--resume`), writing to files that the object polls each second → when the agent exits, collect and judge the change set, keep it in the object's SQLite for slice 4 to commit, and record a `patch` proposal event. Steps run against a `Sandbox` interface (`src/runner/core.ts`), so tests drive them with a fake.
      - **The journal** (`src/runner/events.ts`): Claude Code's events become blocks: the agent's text, a one-line summary per tool call, tool output (cut to 2,000 characters), and status lines. Each turn begins with the member's messages; the runner claims a turn by writing a "working" marker in the same D1 transaction that reads them, and a new message is inserted by one statement that picks its turn, so a message sent as the agent starts lands in this turn or the next, never neither.
      - **API and UI**: `POST …/sessions/:id/run` and `POST …/sessions/:id/messages`, for the session's creator only (the agent spends their budget). The session page has a composer, a Start button, folded tool output, and polls every two seconds while the agent works.
-     - **Local development**: containers are off by default (`dev.enable_containers: false`), so `pnpm dev` and the tests need no Docker; Start then fails cleanly in the chat. `MIS_CONTAINERS=1 pnpm dev` turns them on.
+     - **Local development**: containers are off by default (`dev.enable_containers: false`), so `pnpm dev` and the tests need no Docker; Start then fails cleanly in the chat. `MKIT_CONTAINERS=1 pnpm dev` turns them on.
      - **Differences from the Runner section above**: a plain Durable Object, not the Agents SDK; the journal is in D1, where the API reads it, not in the object's SQLite; the page polls instead of holding a WebSocket (slice 3).
      - **Image tools** (2026-12-08): ImageMagick, and Python with click and Pillow behind a `uv` shim that runs only `uv run --script` on the system Python (no PyPI). EPC's tests require an OG card per section anchor, rendered by `pnpm og:sections` (a uv script needing just those), so adding an event works in the sandbox as its CLAUDE.md describes.
      - **Generated output** (2026-12-08): the image sets a system-wide `core.excludesFile` (`runner/gitignore`: `node_modules/`, `dist/`, `out-cf/`, `.vite/`, `.wrangler/`, `tmp/`, …). EPC's and HCCS's repos leave these to their developers' global excludes (HCCS has no `.gitignore`), so collecting with `git add --all` would otherwise stage `node_modules/` and refuse every change set.
@@ -360,7 +360,7 @@ Loom (`marin-community/loom`) is OA's session orchestrator for coding agents, li
      - **Not yet**: everything else above, including the PR description kept current, the status comment and approvals.
 5. Proposal previews: EPC's Workers Builds branch previews, gated by sign-in through the broker; the Worker preview host gap resolved upstream.
 6. Approve → squash merge → push `main` to the public repo, which deploys production; importing public PRs.
-7. `mis init` / `mis up` and the setup skills. First part landed: deploying from an org's config repo with `mis dev`, `mis deploy` and `mis wr` (`specs/config-repos.md`, Phase 1, 2026-12-23). Then stand up EPC: the private `embankmentjc/www-dev` (created by the EPC session on 2026-12-05, holding the public repo's four branches at the same commits), with a preview-only Worker building its branches, while production keeps building from `embankmentjc/www`, which mirrors `main`. Done ahead of this slice by the EPC session, as the reference: Worker `epc-www-preview` and D1 `epc-preview` are live, and `env.preview` is in `www-dev` commit `2284928`. Pending: Cloudflare's GitHub app getting access to `www-dev` (Ryan's GitHub passkey), then connecting `epc-www-preview` to it and turning off `epc-www`'s branch builds. Then HCCS.
+7. `mkit init` / `mkit up` and the setup skills. First part landed: deploying from an org's config repo with `mkit dev`, `mkit deploy` and `mkit wr` (`specs/config-repos.md`, Phase 1, 2026-12-23). Then stand up EPC: the private `embankmentjc/www-dev` (created by the EPC session on 2026-12-05, holding the public repo's four branches at the same commits), with a preview-only Worker building its branches, while production keeps building from `embankmentjc/www`, which mirrors `main`. Done ahead of this slice by the EPC session, as the reference: Worker `epc-www-preview` and D1 `epc-preview` are live, and `env.preview` is in `www-dev` commit `2284928`. Pending: Cloudflare's GitHub app getting access to `www-dev` (Ryan's GitHub passkey), then connecting `epc-www-preview` to it and turning off `epc-www`'s branch builds. Then HCCS.
 8. Session browsing and publishing; staged reviews; the usage view.
 9. Direct text edits.
 

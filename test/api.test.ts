@@ -506,7 +506,7 @@ describe('sites and sessions', () => {
     // Tests run without Docker, so the runner's first step finds no container, and says so where the member looks.
     await runDurableObjectAlarm(env.RUNNERS!.get(env.RUNNERS!.idFromName(id)))
     const after = await json(`/api/sites/www/sessions/${id}`, { cookie: ed })
-    const message = 'this deployment runs no sandbox containers (in local development, start Docker and run `MIS_CONTAINERS=1 pnpm dev`)'
+    const message = 'this deployment runs no sandbox containers (in local development, start Docker and run `MKIT_CONTAINERS=1 pnpm dev`)'
     expect([after.body.session.lifecycle, after.body.session.attention, after.body.session.attentionMessage]).toEqual(['error', 'blocked', message])
     expect(after.body.journal.map((b: { turn: number; seq: number; kind: string; body: unknown }) => [b.turn, b.seq, b.kind, b.body])).toEqual([
       [1, 0, 'user', { text: 'Add the March cleanup' }],
@@ -516,7 +516,7 @@ describe('sites and sessions', () => {
     expect(sentPings).toEqual([
       [
         `Session failed on www, for ${ED}: \`Add the March cleanup\``,
-        "`this deployment runs no sandbox containers (in local development, start Docker and run 'MIS_CONTAINERS=1 pnpm dev')`",
+        "`this deployment runs no sandbox containers (in local development, start Docker and run 'MKIT_CONTAINERS=1 pnpm dev')`",
         `Session: https://mis.example.org/s/www/sessions/${id}`,
       ].join('\n'),
     ])

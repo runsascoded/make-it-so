@@ -1,6 +1,6 @@
 // @ts-check
 // A config repo installs make-it-so from GitHub, and pnpm resolves make-it-so's dependencies afresh there: a
-// dependency's own lockfile doesn't apply to its consumers. So `mis` ships make-it-so's `pnpm-lock.yaml`, compares
+// dependency's own lockfile doesn't apply to its consumers. So `mkit` ships make-it-so's `pnpm-lock.yaml`, compares
 // it with the config repo's own lockfile, and writes the overrides that make them match.
 import { parse } from 'yaml'
 

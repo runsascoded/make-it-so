@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // @ts-check
 /**
- * `mis`: run and deploy a make-it-so deployment from its directory (an org's config repo, or `dev/` here). See
+ * `mkit`: run and deploy a make-it-so deployment from its directory (an org's config repo, or `dev/` here). See
  * `README.md` (Deploying) and `specs/config-repos.md`.
  */
 import { join } from 'node:path'
@@ -23,14 +23,14 @@ import {
 import { WorkerConfigError } from '../src/cli/merge.js'
 
 const USAGE = `usage:
-  mis dev [dir]                   serve the deployment locally (http://localhost:4158; MIS_PORT changes it), after
-                                  migrating its local databases; MIS_CONTAINERS=1 runs session sandboxes (needs
-                                  Docker), MIS_CONFIG=<make-it-so.jsonc> serves another config on this Worker config
-  mis deploy [dir] [--dry-run]    migrate the deployment's databases, build, and upload the committed code; with
-                                  --dry-run, only build
-  mis wr [dir] -- <wrangler args> run wrangler as the deployment's Cloudflare login, on its merged Worker config
-  mis lock                        pin make-it-so's dependencies to its lockfile, in the config repo's
-                                  pnpm-workspace.yaml (\`overrides\`); then \`pnpm install\` and commit
+  mkit dev [dir]                   serve the deployment locally (http://localhost:4158; MKIT_PORT changes it), after
+                                   migrating its local databases; MKIT_CONTAINERS=1 runs session sandboxes (needs
+                                   Docker), MKIT_CONFIG=<make-it-so.jsonc> serves another config on this Worker config
+  mkit deploy [dir] [--dry-run]    migrate the deployment's databases, build, and upload the committed code; with
+                                   --dry-run, only build
+  mkit wr [dir] -- <wrangler args> run wrangler as the deployment's Cloudflare login, on its merged Worker config
+  mkit lock                        pin make-it-so's dependencies to its lockfile, in the config repo's
+                                   pnpm-workspace.yaml (\`overrides\`); then \`pnpm install\` and commit
 
 dir defaults to the current directory: one holding make-it-so.jsonc and wrangler.jsonc.`
 
@@ -58,7 +58,7 @@ async function main(args) {
     }
     case 'wr': {
       const sep = rest.indexOf('--')
-      if (sep < 0) throw new Usage('mis wr needs `--` before wrangler\'s arguments')
+      if (sep < 0) throw new Usage('mkit wr needs `--` before wrangler\'s arguments')
       const before = rest.slice(0, sep)
       if (before.length > 1) throw new Usage(`unexpected arguments: ${before.join(' ')}`)
       return wr(before[0] ?? '.', rest.slice(sep + 1))
@@ -85,7 +85,7 @@ async function dev(dir) {
   for (const db of ['AUTH_DB', 'DB'])
     await wrangler(d, ['d1', 'migrations', 'apply', db, '--local', '--persist-to', d.state, '-c', d.merged], { login: false })
   const { createServer } = await import('vite')
-  const configFile = process.env.MIS_CONFIG ? process.env.MIS_CONFIG : d.configFile
+  const configFile = process.env.MKIT_CONFIG ? process.env.MKIT_CONFIG : d.configFile
   const server = await createServer(await viteConfig(d, 'serve', configFile))
   await server.listen()
   server.printUrls()
@@ -127,13 +127,13 @@ function lock() {
 /** Building with other dependency versions than make-it-so locked builds something it didn't test. */
 function warnDrift() {
   const lines = lockDrift()
-  if (lines.length) console.warn(`mis: warning: ${driftMessage(lines)}\n`)
+  if (lines.length) console.warn(`mkit: warning: ${driftMessage(lines)}\n`)
 }
 
 /** @param {string} dir @param {string[]} args */
 async function wr(dir, args) {
   if (args[0] === 'deploy' || (args[0] === 'versions' && args[1] === 'upload'))
-    throw new Usage(`use \`mis deploy\`: it builds first, and wrangler alone can't (the Worker's config module comes from make-it-so's Vite plugin)`)
+    throw new Usage(`use \`mkit deploy\`: it builds first, and wrangler alone can't (the Worker's config module comes from make-it-so's Vite plugin)`)
   const d = deployment(dir)
   writeWorkerConfig(d)
   const config = args.some(a => a === '-c' || a === '--config' || a.startsWith('--config=')) ? [] : ['-c', d.merged]
@@ -142,11 +142,11 @@ async function wr(dir, args) {
 
 main(process.argv.slice(2)).catch(e => {
   if (e instanceof Usage) {
-    console.error(`mis: ${e.message}\n\n${USAGE}`)
+    console.error(`mkit: ${e.message}\n\n${USAGE}`)
     process.exit(2)
   }
   if (e instanceof Refusal || e instanceof WorkerConfigError) {
-    console.error(`mis: ${e.message}`)
+    console.error(`mkit: ${e.message}`)
     process.exit(1)
   }
   throw e

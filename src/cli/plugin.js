@@ -5,7 +5,7 @@
  * rather than to the deployment's `url`, which also keeps its email in the log (`mailFor`).
  *
  * `parseConfig` is `src/config.ts`'s, passed in because this file runs in Node, which won't load TypeScript from
- * `node_modules` (`mis` loads it through Vite's `runnerImport`).
+ * `node_modules` (`mkit` loads it through Vite's `runnerImport`).
  */
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
@@ -24,7 +24,7 @@ export function makeItSoConfig({ path, parseConfig }) {
   return {
     name: 'make-it-so-config',
     configResolved(c) {
-      if (c.command === 'serve') devUrl = process.env.MIS_URL || `http://localhost:${c.server.port}`
+      if (c.command === 'serve') devUrl = process.env.MKIT_URL || `http://localhost:${c.server.port}`
     },
     resolveId: id => (id === ID ? RESOLVED : undefined),
     load(id) {

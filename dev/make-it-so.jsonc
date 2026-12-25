@@ -1,5 +1,5 @@
 // A local-development deployment: an example org with two sites. A real deployment's config repo holds a file like
-// this one (scaffolded by `mis init`), next to its `wrangler.jsonc`.
+// this one (scaffolded by `mkit init`), next to its `wrangler.jsonc`.
 {
   "org": "Example Org",
   // The controller's own URL, for links in the email it sends. Required once a site takes email.

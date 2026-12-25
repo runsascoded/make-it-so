@@ -42,7 +42,7 @@ Replies and sign-in codes go out through Cloudflare Email Service sending, with 
 
 ## Config
 
-Per site, an `email` block: the address(es) it answers, and the reply domain. Email Routing rules belong to the deployment setup (`mis up`, slice 7) once A is verified.
+Per site, an `email` block: the address(es) it answers, and the reply domain. Email Routing rules belong to the deployment setup (`mkit up`, slice 7) once A is verified.
 
 ## Notifications
 

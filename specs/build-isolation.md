@@ -54,7 +54,7 @@ So the boundary is the same one the sandbox already uses: proposal code runs onl
    - Account-owned tokens, separate for preview and production deploys. Each lives in a GitHub environment restricted to its workflow.
    - Preview: Editor on `<site>-preview` only, with no Zone permissions, since it has `routes: []`.
    - Production: Editor on `<site>`. Deploy with `wrangler versions upload` + `wrangler versions deploy`, which leave routes and custom domains alone, so the token needs no Zone permissions. Routes and custom domains change by hand (`wrangler triggers deploy`) with a broader credential.
-   - **Creating a Worker needs product-level Admin.** Per-Worker roles can't be granted on a Worker that doesn't exist yet. So `mis up`, with an admin credential, creates both Workers once, then mints the per-Worker tokens.
+   - **Creating a Worker needs product-level Admin.** Per-Worker roles can't be granted on a Worker that doesn't exist yet. So `mkit up`, with an admin credential, creates both Workers once, then mints the per-Worker tokens.
    - **"Custom Domains do not currently support per-Worker roles"** (planned). Until they do, attaching a custom domain needs the broader credential, once, at setup or cutover.
 
 ### Agent review: a second layer, not the boundary

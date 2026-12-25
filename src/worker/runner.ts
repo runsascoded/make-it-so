@@ -478,7 +478,7 @@ export function runnerClass(config: MisConfig) {
       const c = this.ctx.container
       if (!c)
         throw new SandboxError(
-          'this deployment runs no sandbox containers (in local development, start Docker and run `MIS_CONTAINERS=1 pnpm dev`)',
+          'this deployment runs no sandbox containers (in local development, start Docker and run `MKIT_CONTAINERS=1 pnpm dev`)',
         )
       const sb = containerSandbox(c)
       if (c.running) return sb

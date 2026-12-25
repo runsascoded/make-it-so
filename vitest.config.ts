@@ -3,9 +3,9 @@ import { join } from 'node:path'
 import { defineConfig } from 'vitest/config'
 import { codePaths, deployment, writeWorkerConfig } from './src/cli/deployment.js'
 
-// Tests run in workerd against the dev deployment's bindings (its Worker config merged with make-it-so's, as `mis`
+// Tests run in workerd against the dev deployment's bindings (its Worker config merged with make-it-so's, as `mkit`
 // does), with both databases migrated from scratch. The merged config gets a directory of its own: beside
-// `.mis/wrangler.json`, `mis dev` links `dev/.dev.vars`, whose secrets the tests must not see.
+// `.mkit/wrangler.json`, `mkit dev` links `dev/.dev.vars`, whose secrets the tests must not see.
 const dev = deployment('dev')
 const workerConfig = join(dev.out, 'test/wrangler.json')
 writeWorkerConfig(dev, workerConfig)

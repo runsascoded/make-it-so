@@ -17,12 +17,12 @@ So DVX's job is less "serve big files" than keeping Git small over years:
 - the history left behind when binaries are replaced;
 - the occasional large document that doesn't compress.
 
-Optimizing first (images and PDFs) is the first line, and mis should do it by default.
+Optimizing first (images and PDFs) is the first line, and make-it-so should do it by default.
 
 Today the change boundary refuses any file over 10 MiB, or 25 MiB in all (`MAX_FILE_BYTES`, `MAX_TOTAL_BYTES`). That is a cap, not a plan.
 
 Ryan (2026-12-06):
-- mis should integrate with [DVX] so large files don't bloat Git.
+- make-it-so should integrate with [DVX] so large files don't bloat Git.
 - Past a size threshold, files default to DVX.
 - Collections of small files that exceed a threshold together get DVX-tracked as a directory.
 - The agent can discuss the choice with the editor, or make it at runtime.

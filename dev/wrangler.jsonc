@@ -1,6 +1,6 @@
 // The local-development deployment's Worker config (see `make-it-so.jsonc` beside it): only what an org owns, as in an
-// org's config repo; `mis` adds make-it-so's part. Never deployed: it pins no account, and the database ids are
-// placeholders. `pnpm dev` (`mis dev dev`) keeps local state in `dev/.mis/state`.
+// org's config repo; `mkit` adds make-it-so's part. Never deployed: it pins no account, and the database ids are
+// placeholders. `pnpm dev` (`mkit dev dev`) keeps local state in `dev/.mkit/state`.
 {
   "name": "make-it-so-dev",
   "d1_databases": [
