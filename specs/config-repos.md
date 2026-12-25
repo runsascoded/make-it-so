@@ -1,6 +1,6 @@
 # Deploy from an org's config repo
 
-From the hccs-www session, 2026-12-23. Status: agreed with Ryan the same day (Decisions). Phase 1 done (`ca8b72d`, 2026-12-23), with a follow-up pinning make-it-so's dependencies (2026-12-24). Phase 2 done (`hudcostreets/.make-it-so`, 2026-12-24), short of HCCS's real deploy, which waits on Ryan's steps. Phase 3 done (`embankmentjc/mis`, 2026-12-24) but for a session start on EPC's new host. The CLI was `mis` until 2026-12-25, when it became `mkit` (with `.mkit/` and `MKIT_*` variables); this spec uses the new names. Config repos were `<org>/mis` until the same day, when Ryan named them `<org>/.make-it-so`: they hold config, like an org's `.github`, and `.mkit` would read like the `.mkit/` that `mkit` writes inside one. HCCS's is `hudcostreets/.make-it-so`; EPC's is still `embankmentjc/mis`. It is the first part of slice 7 (`mkit init` / `mkit up`): enough to deploy from outside this repo, not the full reconciler.
+From the hccs-www session, 2026-12-23. Status: agreed with Ryan the same day (Decisions). Phase 1 done (`ca8b72d`, 2026-12-23), with a follow-up pinning make-it-so's dependencies (2026-12-24). Phase 2 done (`hudcostreets/.make-it-so`, 2026-12-24), short of HCCS's real deploy, which waits on Ryan's steps. Phase 3 done (`embankmentjc/.make-it-so`, 2026-12-24) but for a session start on EPC's new host. The CLI was `mis` until 2026-12-25, when it became `mkit` (with `.mkit/` and `MKIT_*` variables); this spec uses the new names. Config repos were `<org>/mis` until the same day, when Ryan named them `<org>/.make-it-so`: they hold config, like an org's `.github`, and `.mkit` would read like the `.mkit/` that `mkit` writes inside one. HCCS's is `hudcostreets/.make-it-so`, and EPC's `embankmentjc/.make-it-so`. It is the first part of slice 7 (`mkit init` / `mkit up`): enough to deploy from outside this repo, not the full reconciler.
 
 ## Context
 
@@ -136,16 +136,17 @@ EPC's session found that a pin by commit doesn't pin make-it-so's dependencies. 
 
 ### Phase 3: EPC moves (EPC's session, Decision 4)
 
-- EPC's session moves `deployments/epc/` to `~/c/epc/mis` and creates the public `embankmentjc/mis`. EPC owns its site and its use of make-it-so. This session hands over what it knows about the live deployment and deletes `deployments/` once the move works.
+- EPC's session moves `deployments/epc/` to `~/c/epc/.make-it-so` and creates the public `embankmentjc/.make-it-so`. EPC owns its site and its use of make-it-so. This session hands over what it knows about the live deployment and deletes `deployments/` once the move works.
 - EPC is live, so nothing the deployment names may change: Worker `make-it-so`, D1 `make-it-so-auth` and `make-it-so`, R2 `make-it-so-uploads`, container `make-it-so-runner`, route `mis.embankment.org`, the senders.
   - `make-it-so-runner` is make-it-so's default container name (Phase 1).
 - Before the first real deploy from the new repo, compare its `mkit deploy --dry-run` build with `pnpm mkit deploy deployments/epc --dry-run`'s here (Phase 1 already compared that with the old `scripts/deploy epc`). They should differ only in paths.
 - After the deploy, check sign-in and a session start on mis.embankment.org. Then delete `deployments/`. Older commits keep it, which is fine: Ryan accepted those ids being public when the repo was published.
 - **Done (2026-12-24):**
-  - EPC's session built `embankmentjc/mis` from `deployments/epc/` (`dcd1d42`) and deployed it (version `3ba9b3a6`, no migrations). Its dry run matched this repo's: the client byte for byte, the Worker after normalizing paths.
+  - EPC's session built `embankmentjc/mis` (now `embankmentjc/.make-it-so`) from `deployments/epc/` (`dcd1d42`) and deployed it (version `3ba9b3a6`, no migrations). Its dry run matched this repo's: the client byte for byte, the Worker after normalizing paths.
   - Re-pinned to `f2d2026` with `mkit lock` (`ebb3200`).
   - On 2026-12-25 it moved, by config alone, to `edit.embankment.org` (`295d253`, version `5a9a1de8`): the site's address `site@edit.embankment.org`, sign-in codes from `signin@edit.embankment.org`. mis.embankment.org's custom domain is gone; Ryan didn't need its one old thread.
   - `deployments/` is deleted here.
+  - On 2026-12-25 it re-pinned to `6d67101` (`mkit`; `62d638d`) and was renamed `embankmentjc/.make-it-so` (`0e97f71`), cloned at `~/c/epc/.make-it-so`. Both commits wait for EPC's next deploy. The dry run from the new folder uploads the same 501.60 KiB.
   - Still to confirm: sign-in and a session start on edit.embankment.org.
 
 ## Implementation Notes
@@ -165,8 +166,8 @@ EPC's session found that a pin by commit doesn't pin make-it-so's dependencies. 
 - From a scratch config repo outside this one, with make-it-so pinned by SHA from GitHub, `mkit dev` serves and `mkit deploy --dry-run` builds. Nothing is written under `node_modules`.
 - The merge tests pass, refusal included.
 - `~/c/hccs/.make-it-so` builds with `mkit deploy --dry-run`, and `deployments/hccs/` is gone.
-- EPC deploys from `~/c/epc/mis` with no change to its Worker, databases, bucket, container or route. Its host (edit.embankment.org since 2026-12-25) signs in and starts a session, and `deployments/` is gone.
-- README "Deploying" describes config repos and links `hudcostreets/.make-it-so` and `embankmentjc/mis` as examples. `specs/make-it-so.md`'s Operating section and slice 7 note what landed.
+- EPC deploys from `~/c/epc/.make-it-so` with no change to its Worker, databases, bucket, container or route. Its host (edit.embankment.org since 2026-12-25) signs in and starts a session, and `deployments/` is gone.
+- README "Deploying" describes config repos and links `hudcostreets/.make-it-so` and `embankmentjc/.make-it-so` as examples. `specs/make-it-so.md`'s Operating section and slice 7 note what landed.
 
 ## Decisions (Ryan, 2026-12-23)
 

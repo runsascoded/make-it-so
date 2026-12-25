@@ -2,7 +2,7 @@
 
 Agent-editable websites, self-hosted per organization on Cloudflare: an org's members sign in on its site, tell an agent what to change, review a preview, and a publisher approves it. "mkit" for short.
 
-Design and status: [`specs/make-it-so.md`](specs/make-it-so.md). Built so far: slice 1, the controller skeleton (sign-in, per-site roles, site config, the database, and a UI for sites, sessions and members), and most of slice 2, the runner (a sandbox container per session running Claude Code, its egress proxy and metering, and the check on what it changes), sessions started by email ([`specs/email-sessions.md`](specs/email-sessions.md)), and sessions several people take part in ([`specs/done/session-participants.md`](specs/done/session-participants.md)). EPC's deployment ([`embankmentjc/mis`]) runs at https://edit.embankment.org.
+Design and status: [`specs/make-it-so.md`](specs/make-it-so.md). Built so far: slice 1, the controller skeleton (sign-in, per-site roles, site config, the database, and a UI for sites, sessions and members), and most of slice 2, the runner (a sandbox container per session running Claude Code, its egress proxy and metering, and the check on what it changes), sessions started by email ([`specs/email-sessions.md`](specs/email-sessions.md)), and sessions several people take part in ([`specs/done/session-participants.md`](specs/done/session-participants.md)). EPC's deployment ([`embankmentjc/.make-it-so`]) runs at https://edit.embankment.org.
 
 ## Local development
 
@@ -51,7 +51,7 @@ Without Docker here, run it on a Linux VM that has it (e.g. an [exe.dev] VM): `s
 
 ## Deploying
 
-A deployment is a directory holding an org's `make-it-so.jsonc` and `wrangler.jsonc`. Each org keeps its own in a small config repo, which pins make-it-so by commit, as a user rather than a fork (`specs/config-repos.md`). Name it `<org>/.make-it-so` (it holds config, like an org's `.github`) and clone it at `~/c/<org>/.make-it-so`, as [`hudcostreets/.make-it-so`] is ([`embankmentjc/mis`] predates the name):
+A deployment is a directory holding an org's `make-it-so.jsonc` and `wrangler.jsonc`. Each org keeps its own in a small config repo, which pins make-it-so by commit, as a user rather than a fork (`specs/config-repos.md`). Name it `<org>/.make-it-so` (it holds config, like an org's `.github`) and clone it at `~/c/<org>/.make-it-so`, as [`hudcostreets/.make-it-so`] and [`embankmentjc/.make-it-so`] are:
 
 ```
 make-it-so.jsonc     the deployment's config
@@ -95,4 +95,4 @@ A deployment from before uploads moved to R2 (migration `0007`) needs the bucket
 
 [exe.dev]: https://exe.dev
 [`hudcostreets/.make-it-so`]: https://github.com/hudcostreets/.make-it-so
-[`embankmentjc/mis`]: https://github.com/embankmentjc/mis
+[`embankmentjc/.make-it-so`]: https://github.com/embankmentjc/.make-it-so
