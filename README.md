@@ -2,7 +2,7 @@
 
 Agent-editable websites, self-hosted per organization on Cloudflare: an org's members sign in on its site, tell an agent what to change, review a preview, and a publisher approves it. "mkit" for short.
 
-Design and status: [`specs/make-it-so.md`](specs/make-it-so.md). Built so far: slice 1, the controller skeleton (sign-in, per-site roles, site config, the database, and a UI for sites, sessions and members), and most of slice 2, the runner (a sandbox container per session running Claude Code, its egress proxy and metering, and the check on what it changes), sessions started by email ([`specs/email-sessions.md`](specs/email-sessions.md)), and sessions several people take part in ([`specs/done/session-participants.md`](specs/done/session-participants.md)). EPC's deployment ([`embankmentjc/mis`](https://github.com/embankmentjc/mis)) runs at https://edit.embankment.org.
+Design and status: [`specs/make-it-so.md`](specs/make-it-so.md). Built so far: slice 1, the controller skeleton (sign-in, per-site roles, site config, the database, and a UI for sites, sessions and members), and most of slice 2, the runner (a sandbox container per session running Claude Code, its egress proxy and metering, and the check on what it changes), sessions started by email ([`specs/email-sessions.md`](specs/email-sessions.md)), and sessions several people take part in ([`specs/done/session-participants.md`](specs/done/session-participants.md)). EPC's deployment ([`embankmentjc/mis`]) runs at https://edit.embankment.org.
 
 ## Local development
 
@@ -41,17 +41,17 @@ AI_GATEWAY_TOKEN=…
 
 and, to commit each turn's accepted changes to the proposal's branch and open its PR, `GITHUB_TOKEN`: a fine-grained token with Contents and Pull requests write on the site's private repo (until the GitHub App in slice 4). The sandbox clones private repos with it too, read-only; `GIT_READ_TOKEN` overrides that with a read-only token. None of these reach the container: its outbound proxy and the controller add them.
 
-`MKIT_CONFIG` runs another deployment's config against the same local Worker, e.g. EPC's, from a checkout of `embankmentjc/mis` beside this one:
+`MKIT_CONFIG` runs another deployment's config against the same local Worker, e.g. HCCS's, from a checkout of its config repo:
 
 ```bash
-MKIT_CONFIG=../epc-mis/make-it-so.jsonc MKIT_CONTAINERS=1 pnpm dev
+MKIT_CONFIG=~/c/hccs/.make-it-so/make-it-so.jsonc MKIT_CONTAINERS=1 pnpm dev
 ```
 
 Without Docker here, run it on a Linux VM that has it (e.g. an [exe.dev] VM): `scripts/devbox setup <host>` installs Node and pnpm there if missing, pushes `main` over SSH, copies `dev/.dev.vars` and installs; `scripts/devbox start <host> [config]` starts the dev server with containers (the dev deployment's config, or a `make-it-so.jsonc` path on the VM); `scripts/devbox tunnel <host>` serves it at http://127.0.0.1:4160, where dev sign-in works.
 
 ## Deploying
 
-A deployment is a directory holding an org's `make-it-so.jsonc` and `wrangler.jsonc`. Each org keeps its own in a small config repo (`<org>/mis`, cloned at `~/c/<org>/mis`), which pins make-it-so by commit, as a user rather than a fork (`specs/config-repos.md`):
+A deployment is a directory holding an org's `make-it-so.jsonc` and `wrangler.jsonc`. Each org keeps its own in a small config repo, which pins make-it-so by commit, as a user rather than a fork (`specs/config-repos.md`). Name it `<org>/.make-it-so` (it holds config, like an org's `.github`) and clone it at `~/c/<org>/.make-it-so`, as [`hudcostreets/.make-it-so`] is ([`embankmentjc/mis`] predates the name):
 
 ```
 make-it-so.jsonc     the deployment's config
@@ -62,7 +62,7 @@ pnpm-lock.yaml
 .envrc               export CLOUDFLARE_API_TOKEN=… (mode 600, never committed)
 ```
 
-The `mkit` script makes `pnpm mkit deploy` work, since `pnpm deploy` is one of pnpm's own commands.
+The `mkit` script makes `pnpm mkit deploy` work, since `pnpm deploy` is one of pnpm's own commands. A `name` in `package.json` can't start with a dot (npm's rule), so HCCS's is `hccs-make-it-so`.
 
 A pin by commit doesn't pin make-it-so's dependencies: pnpm resolves them afresh in the config repo, within their ranges, so a fresh install builds with newer ones than make-it-so was tested with. make-it-so ships its `pnpm-lock.yaml`, and `mkit lock` writes `overrides` matching it into the config repo's `pnpm-workspace.yaml`, replacing any there. Run it after each change of pin, then `pnpm install`, and commit both files.
 
@@ -94,3 +94,5 @@ Until `SESSION_SECRET` is set, the Worker answers everything with 503. For a sit
 A deployment from before uploads moved to R2 (migration `0007`) needs the bucket created, and its token's R2 edit, before its next deploy; its earlier uploads stay in D1, and are still served from there. Docker builds the sandbox image; without it here, use a VM's: `DOCKER_HOST=ssh://<host> mis deploy`.
 
 [exe.dev]: https://exe.dev
+[`hudcostreets/.make-it-so`]: https://github.com/hudcostreets/.make-it-so
+[`embankmentjc/mis`]: https://github.com/embankmentjc/mis

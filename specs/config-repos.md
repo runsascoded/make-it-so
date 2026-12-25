@@ -1,6 +1,6 @@
 # Deploy from an org's config repo
 
-From the hccs-www session, 2026-12-23. Status: agreed with Ryan the same day (Decisions). Phase 1 done (`ca8b72d`, 2026-12-23), with a follow-up pinning make-it-so's dependencies (2026-12-24). Phase 2 done (`hudcostreets/mis`, 2026-12-24), short of HCCS's real deploy, which waits on Ryan's steps. Phase 3 done (`embankmentjc/mis`, 2026-12-24) but for a session start on EPC's new host. The CLI was `mis` until 2026-12-25, when it became `mkit` (with `.mkit/` and `MKIT_*` variables); this spec uses the new names. It is the first part of slice 7 (`mkit init` / `mkit up`): enough to deploy from outside this repo, not the full reconciler.
+From the hccs-www session, 2026-12-23. Status: agreed with Ryan the same day (Decisions). Phase 1 done (`ca8b72d`, 2026-12-23), with a follow-up pinning make-it-so's dependencies (2026-12-24). Phase 2 done (`hudcostreets/.make-it-so`, 2026-12-24), short of HCCS's real deploy, which waits on Ryan's steps. Phase 3 done (`embankmentjc/mis`, 2026-12-24) but for a session start on EPC's new host. The CLI was `mis` until 2026-12-25, when it became `mkit` (with `.mkit/` and `MKIT_*` variables); this spec uses the new names. Config repos were `<org>/mis` until the same day, when Ryan named them `<org>/.make-it-so`: they hold config, like an org's `.github`, and `.mkit` would read like the `.mkit/` that `mkit` writes inside one. HCCS's is `hudcostreets/.make-it-so`; EPC's is still `embankmentjc/mis`. It is the first part of slice 7 (`mkit init` / `mkit up`): enough to deploy from outside this repo, not the full reconciler.
 
 ## Context
 
@@ -16,7 +16,7 @@ Why not per-org clones or branches, the way `~/c/hccs/{auth,odo}` are: those dri
 
 ## Shape
 
-One small repo per org, named `<org>/mis` and cloned at `~/c/<org>/mis`:
+One small repo per org, named `<org>/.make-it-so` and cloned at `~/c/<org>/.make-it-so`:
 
 ```
 make-it-so.jsonc   the deployment's config, as now
@@ -116,19 +116,22 @@ EPC's session found that a pin by commit doesn't pin make-it-so's dependencies. 
 ### Phase 2: HCCS's config repo (hccs-www session, as the first outside user)
 
 - **Done (2026-12-24):**
-  - `hudcostreets/mis` is public, pinned to `ca8b72d`.
+  - `hudcostreets/mis` (now `hudcostreets/.make-it-so`) is public, pinned to `ca8b72d`.
   - Its dry run builds, from a fresh clone too, and `mkit dev` signs in and lists the site.
   - Its site's url is https://new.hccs.dev, since hudcostreets.org still serves Squarespace; the root url is https://mis.hccs.dev.
   - `deployments/hccs/` is deleted here.
-  - Re-pinned to `f2d2026` with `mkit lock` (`hudcostreets/mis` `af17f15`): the dry run shows no drift and needs no `.envrc`. Still to do: Ryan's steps below.
+  - Re-pinned to `f2d2026` with `mkit lock` (`af17f15`): the dry run shows no drift and needs no `.envrc`.
+  - Its D1 databases and R2 bucket exist, and their ids replace the placeholders (`e619142`): D1 `make-it-so-auth` and `make-it-so`, R2 `make-it-so-uploads`.
+  - On 2026-12-25 it moved to `edit.hccs.dev`, as EPC moved to `edit.embankment.org`, with sign-in codes from `signin@edit.hccs.dev` (`68bd84b`). It re-pinned to `6d67101` (`mkit`; `7cbeddf`) and was renamed `hudcostreets/.make-it-so` (`7ae4384`). From the dot-folder, `mkit lock` leaves the same 325 overrides, the dry run passes, and `mkit dev` serves.
+  - Still to do: the rest of Ryan's steps below.
 
-- **Who:** the hccs-www session builds `~/c/hccs/mis` from `deployments/hccs/` with the Phase 1 CLI. It reports any gaps back as specs here, per principle 3.
+- **Who:** the hccs-www session builds `~/c/hccs/.make-it-so` from `deployments/hccs/` with the Phase 1 CLI. It reports any gaps back as specs here, per principle 3.
   - That keeps this session out of HCCS's deployment, as Ryan asked.
   - Once the new repo works, this session deletes `deployments/hccs/`.
 - **Files:**
   - `make-it-so.jsonc` moves over. Its header comment points to this repo's `specs/hccs-site.md` by URL, and drops the "runs only in local development" note once the repo deploys.
   - `wrangler.jsonc` is new: HCCS's account (`2363642879f18d37d52dca114059937e`), route `mis.hccs.dev` (Decision 2), and fresh D1 and R2 names.
-- The hccs-www session creates the public `hudcostreets/mis` (Decision 1).
+- The hccs-www session creates the public `hudcostreets/.make-it-so` (Decision 1).
 - **Ryan's steps:** standing HCCS up for real means creating the D1 databases, the token, the secrets and the Email Routing rule. Those steps are Ryan's or need his OK, and the README here lists them. The `/tee` pattern sets up the console steps for him to finish.
 
 ### Phase 3: EPC moves (EPC's session, Decision 4)
@@ -161,13 +164,13 @@ EPC's session found that a pin by commit doesn't pin make-it-so's dependencies. 
 
 - From a scratch config repo outside this one, with make-it-so pinned by SHA from GitHub, `mkit dev` serves and `mkit deploy --dry-run` builds. Nothing is written under `node_modules`.
 - The merge tests pass, refusal included.
-- `~/c/hccs/mis` builds with `mkit deploy --dry-run`, and `deployments/hccs/` is gone.
-- EPC deploys from `~/c/epc/mis` with no change to its Worker, databases, bucket, container or route. mis.embankment.org signs in and starts a session, and `deployments/` is gone.
-- README "Deploying" describes config repos and links `hudcostreets/mis` and `embankmentjc/mis` as examples. `specs/make-it-so.md`'s Operating section and slice 7 note what landed.
+- `~/c/hccs/.make-it-so` builds with `mkit deploy --dry-run`, and `deployments/hccs/` is gone.
+- EPC deploys from `~/c/epc/mis` with no change to its Worker, databases, bucket, container or route. Its host (edit.embankment.org since 2026-12-25) signs in and starts a session, and `deployments/` is gone.
+- README "Deploying" describes config repos and links `hudcostreets/.make-it-so` and `embankmentjc/mis` as examples. `specs/make-it-so.md`'s Operating section and slice 7 note what landed.
 
 ## Decisions (Ryan, 2026-12-23)
 
-1. **Repos:** public `hudcostreets/mis` and `embankmentjc/mis`, created when their phase gets there, by the session that owns each.
-2. **HCCS's host:** `mis.hccs.dev` for now. Once hudcostreets.org's DNS is on Cloudflare, it can move to `dev.hudcostreets.org` or `mis.hudcostreets.org`; `routes` can hold both during the switch.
+1. **Repos:** public `hudcostreets/mis` and `embankmentjc/mis`, created when their phase gets there, by the session that owns each. Named `<org>/.make-it-so` from 2026-12-25 (Ryan).
+2. **HCCS's host:** `mis.hccs.dev` for now (`edit.hccs.dev` since 2026-12-25). Once hudcostreets.org's DNS is on Cloudflare, it can move to `dev.hudcostreets.org` or `mis.hudcostreets.org`; `routes` can hold both during the switch.
 3. **Worker name:** `make-it-so`, as the default. Worker names are per account, so orgs never clash. One name everywhere keeps the README's commands and the dashboard the same for every org.
 4. **EPC's move:** EPC's session does it.
