@@ -1,6 +1,6 @@
 import { AuthGate, EmailCodeForm } from '@open-athena/auth/react'
 import type { Whoami } from '@open-athena/auth/react'
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import type { FormEvent } from 'react'
 import { isAdmin } from '../scopes'
 import type { Meta } from '../types'
@@ -24,11 +24,23 @@ export function App() {
 
 function SignIn({ meta, onSignedIn }: { meta: Meta; onSignedIn: () => void }) {
   const { emailCodes, loginHost, dev } = meta.signIn
-  const next = encodeURIComponent(window.location.pathname + window.location.search)
+  const [here] = useState(() => new URL(window.location.href))
+  const denied = here.searchParams.get('denied')
+  useEffect(() => {
+    if (denied === null) return
+    const url = new URL(window.location.href)
+    url.searchParams.delete('denied')
+    history.replaceState(history.state, '', url.pathname + url.search + url.hash)
+  }, [denied])
+  const back = new URLSearchParams(here.search)
+  back.delete('denied')
+  const query = back.toString()
+  const next = encodeURIComponent(here.pathname + (query ? `?${query}` : ''))
   return (
     <main className="wall">
       <h1>{meta.org}</h1>
       <p className="muted">Sign in to suggest changes to {meta.org}'s websites.</p>
+      {denied !== null && <p className="error">{denied} isn't on {meta.org}'s member list. Ask an admin to add it, or sign in with another address.</p>}
       {loginHost && (
         <a className="button primary" href={`/auth/login?next=${next}`}>
           Sign in with {loginHost.name}
@@ -43,7 +55,7 @@ function SignIn({ meta, onSignedIn }: { meta: Meta; onSignedIn: () => void }) {
           sentHint={email => `We sent a code to ${email}, if it's on the member list. Enter it here, or click the link in the email.`}
         />
       )}
-      {!loginHost && !emailCodes && <p className="error">Sign-in isn't configured yet: emailed codes need RESEND_API_KEY and MAIL_FROM.</p>}
+      {!loginHost && !emailCodes && <p className="error">Sign-in isn't configured yet: emailed codes need MAIL_FROM, and the EMAIL binding or RESEND_API_KEY.</p>}
       {dev && <DevSignIn next={next} />}
     </main>
   )

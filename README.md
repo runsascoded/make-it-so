@@ -91,8 +91,11 @@ mkit wr -- secret put SESSION_SECRET            # and the others in src/worker/e
 
 Until `SESSION_SECRET` is set, the Worker answers everything with 503. For a site's email, add an Email Routing rule sending its exact address to the Worker, and turn on subaddressing in Email Routing's settings, since replies go to `<address>+<session>@…`.
 
+Members sign in with emailed codes, from `MAIL_FROM`, sent through the `EMAIL` binding (Cloudflare's Email Service) or Resend (`RESEND_API_KEY`). With a `loginHost` in `make-it-so.jsonc` (an [@open-athena/auth] login host's `issuer`, `clientId` and button `name`), they sign in there instead: register the deployment with it as a client, with redirect URI `https://<host>/auth/login/callback`, and set the client's secret as `LOGIN_CLIENT_SECRET`. Add `"emailCodes": true` to the `loginHost` to offer both, for members the login host can't sign in. Either way only the allowlist (`admins` and the Members page) lets anyone in: a login-host sign-in from an address that isn't on it comes back to the sign-in page saying so.
+
 A deployment from before uploads moved to R2 (migration `0007`) needs the bucket created, and its token's R2 edit, before its next deploy; its earlier uploads stay in D1, and are still served from there. Docker builds the sandbox image; without it here, use a VM's: `DOCKER_HOST=ssh://<host> mkit deploy`.
 
 [exe.dev]: https://exe.dev
+[@open-athena/auth]: https://github.com/open-athena/auth
 [`hudcostreets/.make-it-so`]: https://github.com/hudcostreets/.make-it-so
 [`embankmentjc/.make-it-so`]: https://github.com/embankmentjc/.make-it-so

@@ -13,7 +13,7 @@ export interface Env {
   SESSION_SECRET: string
   /**
    * How it sends email: Cloudflare's Email Service (a `send_email` binding; the sending domain must be onboarded), or
-   * Resend. Emailed codes, in bundled identity mode, also need `MAIL_FROM`; without it they're off (503). Replies to
+   * Resend. Emailed codes also need `MAIL_FROM`; without it they're off (503). Replies to
    * email sessions come from their site's own address.
    */
   EMAIL?: SendEmail
