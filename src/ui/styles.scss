@@ -118,7 +118,45 @@ code {
   }
 
   .who {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
     font-size: 0.9rem;
+  }
+
+  // Phones: the org's name and Sign out on the first row, the nav and the address on the second.
+  @media (max-width: 48rem) {
+    flex-wrap: wrap;
+    gap: 0.2rem 0.9rem;
+    padding: 0.6rem 1rem;
+
+    .org {
+      flex: 1;
+      min-width: 0;
+    }
+
+    > .button {
+      order: 1;
+    }
+
+    &::after {
+      content: '';
+      flex-basis: 100%;
+      order: 2;
+    }
+
+    nav {
+      order: 3;
+    }
+
+    .spacer {
+      order: 4;
+    }
+
+    .who {
+      order: 5;
+    }
   }
 }
 
