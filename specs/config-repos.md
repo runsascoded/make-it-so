@@ -151,7 +151,8 @@ EPC's session found that a pin by commit doesn't pin make-it-so's dependencies. 
   - `deployments/` is deleted here.
   - On 2026-12-25 it re-pinned to `6d67101` (`mkit`; `62d638d`) and was renamed `embankmentjc/.make-it-so` (`0e97f71`), cloned at `~/c/epc/.make-it-so`. Both commits wait for EPC's next deploy. The dry run from the new folder uploads the same 501.60 KiB.
   - On 2026-12-26 it re-pinned to `bb4ba65` and added a `loginHost` (EPC's Google-only broker at `https://auth.embankment.org`, client `epc-make-it-so`, button "Google") with `"emailCodes": true`, for board members without Google accounts (`3be7c6d`, version `f422f882`, with Ryan's go-ahead). That deploy also carried `62d638d` and `0e97f71`. Live, `/api/meta` reports both routes, and `/auth/login` redirects to the broker with PKCE.
-  - Still to confirm: sign-in and a session start on edit.embankment.org.
+  - Ryan's Google sign-in worked end to end (2026-12-26). It re-pinned to `be7fde0` for the phone-width header (`6059961`, version `66d8b2ed`).
+  - Still to confirm: a new session start on edit.embankment.org. Opening `924gowc2iu` doesn't count: it predates the config-repo builds, and only a new session boots the sandbox image they build.
 
 ## Implementation Notes
 
