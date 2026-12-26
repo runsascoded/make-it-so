@@ -123,6 +123,7 @@ EPC's session found that a pin by commit doesn't pin make-it-so's dependencies. 
   - Re-pinned to `f2d2026` with `mkit lock` (`af17f15`): the dry run shows no drift and needs no `.envrc`.
   - Its D1 databases and R2 bucket exist, and their ids replace the placeholders (`e619142`): D1 `make-it-so-auth` and `make-it-so`, R2 `make-it-so-uploads`.
   - On 2026-12-25 it moved to `edit.hccs.dev`, as EPC moved to `edit.embankment.org`, with sign-in codes from `signin@edit.hccs.dev` (`68bd84b`). It re-pinned to `6d67101` (`mkit`; `7cbeddf`) and was renamed `hudcostreets/.make-it-so` (`7ae4384`). From the dot-folder, `mkit lock` leaves the same 325 overrides, the dry run passes, and `mkit dev` serves.
+  - On 2026-12-26 it re-pinned to `bb4ba65` (`cd0faf5`) and added a `loginHost` (`https://login.hccs.dev`, client `hccs-edit`) with `"emailCodes": true`, so members can sign in with HCCS or an emailed code. `mkit lock` leaves the same 325 overrides, and the dry run passes. Not deployed: it waits on hccs-auth creating the client and setting `LOGIN_CLIENT_SECRET` (Ryan approves the client), then Ryan's OK for the deploy.
   - Still to do: the rest of Ryan's steps below.
 
 - **Who:** the hccs-www session builds `~/c/hccs/.make-it-so` from `deployments/hccs/` with the Phase 1 CLI. It reports any gaps back as specs here, per principle 3.
