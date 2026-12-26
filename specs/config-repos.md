@@ -148,6 +148,7 @@ EPC's session found that a pin by commit doesn't pin make-it-so's dependencies. 
   - On 2026-12-25 it moved, by config alone, to `edit.embankment.org` (`295d253`, version `5a9a1de8`): the site's address `site@edit.embankment.org`, sign-in codes from `signin@edit.embankment.org`. mis.embankment.org's custom domain is gone; Ryan didn't need its one old thread.
   - `deployments/` is deleted here.
   - On 2026-12-25 it re-pinned to `6d67101` (`mkit`; `62d638d`) and was renamed `embankmentjc/.make-it-so` (`0e97f71`), cloned at `~/c/epc/.make-it-so`. Both commits wait for EPC's next deploy. The dry run from the new folder uploads the same 501.60 KiB.
+  - On 2026-12-26 it re-pinned to `bb4ba65` and added a `loginHost` (EPC's Google-only broker at `https://auth.embankment.org`, client `epc-make-it-so`, button "Google") with `"emailCodes": true`, for board members without Google accounts (`3be7c6d`, version `f422f882`, with Ryan's go-ahead). That deploy also carried `62d638d` and `0e97f71`. Live, `/api/meta` reports both routes, and `/auth/login` redirects to the broker with PKCE.
   - Still to confirm: sign-in and a session start on edit.embankment.org.
 
 ## Implementation Notes
