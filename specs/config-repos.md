@@ -125,7 +125,8 @@ EPC's session found that a pin by commit doesn't pin make-it-so's dependencies. 
   - On 2026-12-25 it moved to `edit.hccs.dev`, as EPC moved to `edit.embankment.org`, with sign-in codes from `signin@edit.hccs.dev` (`68bd84b`). It re-pinned to `6d67101` (`mkit`; `7cbeddf`) and was renamed `hudcostreets/.make-it-so` (`7ae4384`). From the dot-folder, `mkit lock` leaves the same 325 overrides, the dry run passes, and `mkit dev` serves.
   - On 2026-12-26 it re-pinned to `bb4ba65` (`cd0faf5`) and added a `loginHost` (`https://login.hccs.dev`, client `hccs-edit`) with `"emailCodes": true`, so members can sign in with HCCS or an emailed code. `mkit lock` leaves the same 325 overrides, and the dry run passes.
   - Deployed on 2026-12-26 (`ed496aa`, version `1fabc949`), with its four secrets set. Live, `/api/meta` reports both routes, and `/auth/login` redirects to `login.hccs.dev` with PKCE.
-  - Still to confirm: a first real sign-in and session start on edit.hccs.dev, which Ryan does himself.
+  - Ryan's first "Sign in with HCCS" worked (2026-12-26, from his phone). It re-pinned to `be7fde0` for the phone-width header that sign-in showed (`3374d1b`, version `b5536629`).
+  - Still to confirm: a session start on edit.hccs.dev, which Ryan does himself.
 
 - **Who:** the hccs-www session builds `~/c/hccs/.make-it-so` from `deployments/hccs/` with the Phase 1 CLI. It reports any gaps back as specs here, per principle 3.
   - That keeps this session out of HCCS's deployment, as Ryan asked.
