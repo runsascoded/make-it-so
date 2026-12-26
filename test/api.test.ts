@@ -201,6 +201,27 @@ describe('sign-in', () => {
     ])
   })
 
+  it("keeps emailed codes beside the login host when it sets `emailCodes`", async () => {
+    const config = validateConfig({
+      org: 'EPC',
+      admins: [ADMIN],
+      loginHost: { issuer: 'https://auth.example.org', clientId: 'mis', name: 'EPC', emailCodes: true },
+      sites: { www: site('www') },
+    })
+    const start = await call('/auth/login?next=/s/www', { config, env: { LOGIN_CLIENT_SECRET: 'secret' } })
+    expect([
+      await json('/api/meta', { config }),
+      start.status,
+      new URL(start.headers.get('location')!).origin,
+      await json('/api/auth/email/start', { method: 'POST', body: { email: ADMIN }, config }),
+    ]).toEqual([
+      { status: 200, body: { org: 'EPC', signIn: { emailCodes: true, loginHost: { name: 'EPC' }, dev: true } } },
+      302,
+      'https://auth.example.org',
+      { status: 200, body: { status: 'sent', id: expect.any(String) } },
+    ])
+  })
+
   it("doesn't serve share links or request-access", async () => {
     const admin = await signIn(ADMIN)
     for (const path of ['/api/auth/grants', '/api/auth/request', '/api/auth/decide/x'])

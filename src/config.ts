@@ -74,6 +74,12 @@ export interface LoginHost {
   clientId: string
   /** "Sign in with <name>". */
   name: string
+  /**
+   * Also offer emailed codes, for members whose addresses the login host can't sign in (e.g. a Google-only broker
+   * and a Yahoo mailbox). Off by default: an org with a login host may require it, and a deployment that sends
+   * session email has a mailer anyway.
+   */
+  emailCodes: boolean
 }
 
 /**
@@ -89,7 +95,7 @@ export interface MisConfig {
   url: string | null
   /** Get every scope, ahead of the allowlist. Bootstraps the first publishers and editors. */
   admins: string[]
-  /** Absent: the controller signs members in itself, with emailed codes. */
+  /** Absent: the controller signs members in itself, with emailed codes. Present: through it, and codes only if `emailCodes`. */
   loginHost: LoginHost | null
   sites: Record<string, SiteConfig>
   sessions: { prompters: Prompters }
@@ -148,6 +154,12 @@ class Checker {
     const bad = v.findIndex(s => typeof s !== 'string' || !s.trim() || (re && !re.test(s)))
     if (bad >= 0) return this.fail(`${path}.${key}[${bad}]`, re ? `expected a string matching ${re}` : 'expected a non-empty string')
     return v as string[]
+  }
+
+  optBool(o: Obj, key: string, path: string): boolean | undefined {
+    const v = o[key]
+    if (v === undefined) return undefined
+    return typeof v === 'boolean' ? v : this.fail(`${path}.${key}`, 'expected true or false')
   }
 
   obj(o: Obj, key: string, path: string): Obj | undefined {
@@ -290,11 +302,12 @@ export function validateConfig(raw: unknown): MisConfig {
   if (raw.loginHost !== undefined && raw.loginHost !== null) {
     const lh = c.obj(raw, 'loginHost', '(root)')
     if (lh) {
-      c.keys(lh, 'loginHost', ['issuer', 'clientId', 'name'])
+      c.keys(lh, 'loginHost', ['issuer', 'clientId', 'name', 'emailCodes'])
       const issuer = c.url(lh, 'issuer', 'loginHost')
       const clientId = c.str(lh, 'clientId', 'loginHost')
       const name = c.str(lh, 'name', 'loginHost')
-      if (issuer && clientId && name) loginHost = { issuer: issuer.replace(/\/+$/, ''), clientId, name }
+      const emailCodes = c.optBool(lh, 'emailCodes', 'loginHost') ?? false
+      if (issuer && clientId && name) loginHost = { issuer: issuer.replace(/\/+$/, ''), clientId, name, emailCodes }
     }
   }
 

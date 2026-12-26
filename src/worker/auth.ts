@@ -2,7 +2,8 @@
  * Sign-in, through `@open-athena/auth` in one of two modes:
  *
  * - bundled (no `loginHost` in config): emailed codes (a magic link plus a 6-digit code), sent through Cloudflare or Resend;
- * - login host: an OIDC client of the org's existing login host (OA: `login.oa.dev`).
+ * - login host: an OIDC client of the org's existing login host (OA: `login.oa.dev`), plus emailed codes if its
+ *   `emailCodes` is set (EPC: a Google-only broker, and members without Google accounts).
  *
  * Either way the controller keeps its own sessions and allowlist (`AUTH_DB`), and the allowlist decides who gets in:
  * config admins get every scope, everyone else the scopes on their `allowed_emails` row, re-read on every request.
@@ -65,9 +66,9 @@ const cloudflareCodes = (binding: NonNullable<Env['EMAIL']>, from: string): Send
   }
 }
 
-/** How emailed codes are delivered here, or null when they're off (login-host mode, or no mailer configured). */
+/** How emailed codes are delivered here, or null when they're off (a login host without `emailCodes`, or no mailer). */
 export function mailer(config: MisConfig, env: Env, url: URL): { send: SendEmail; from: string } | null {
-  if (config.loginHost) return null
+  if (config.loginHost && !config.loginHost.emailCodes) return null
   if (env.EMAIL && env.MAIL_FROM) return { send: cloudflareCodes(env.EMAIL, env.MAIL_FROM), from: env.MAIL_FROM }
   if (env.RESEND_API_KEY && env.MAIL_FROM)
     return { send: resendEmail({ apiKey: env.RESEND_API_KEY, from: env.MAIL_FROM }), from: env.MAIL_FROM }

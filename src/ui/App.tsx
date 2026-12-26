@@ -34,6 +34,7 @@ function SignIn({ meta, onSignedIn }: { meta: Meta; onSignedIn: () => void }) {
           Sign in with {loginHost.name}
         </a>
       )}
+      {loginHost && emailCodes && <p className="or muted">or</p>}
       {emailCodes && (
         <EmailCodeForm
           onSignedIn={onSignedIn}

@@ -8,6 +8,7 @@
   "admins": ["admin@example.org"],
   // Absent or null: members sign in here with emailed codes. Set to use the org's existing login host instead:
   // "loginHost": { "issuer": "https://login.example.org", "clientId": "make-it-so", "name": "Example Org" },
+  // Its codes are off unless it also sets "emailCodes": true, for members the login host can't sign in.
   "sites": {
     "www": {
       "name": "Example Org website",

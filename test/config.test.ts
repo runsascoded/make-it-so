@@ -75,7 +75,15 @@ describe('parseConfig', () => {
     })
     expect([config.admins, config.loginHost]).toEqual([
       ['ada@example.org'],
-      { issuer: 'https://login.example.org', clientId: 'mis', name: 'Example' },
+      { issuer: 'https://login.example.org', clientId: 'mis', name: 'Example', emailCodes: false },
+    ])
+  })
+
+  it("checks a login host's `emailCodes`", () => {
+    const raw = (emailCodes: unknown) => ({ org: 'EPC', admins: [], loginHost: { issuer: 'https://auth.example.org', clientId: 'mis', name: 'EPC', emailCodes }, sites: { www: site } })
+    expect([validateConfig(raw(true)).loginHost, problems(raw('yes'))]).toEqual([
+      { issuer: 'https://auth.example.org', clientId: 'mis', name: 'EPC', emailCodes: true },
+      ['loginHost.emailCodes: expected true or false'],
     ])
   })
 

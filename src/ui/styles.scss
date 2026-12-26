@@ -144,6 +144,20 @@ code {
     margin: 0;
   }
 
+  .or {
+    display: flex;
+    align-items: center;
+    gap: 0.75rem;
+    font-size: 0.85rem;
+
+    &::before,
+    &::after {
+      content: '';
+      flex: 1;
+      border-top: 1px solid var(--line);
+    }
+  }
+
   .dev {
     margin-top: 1.5rem;
     padding-top: 1rem;
