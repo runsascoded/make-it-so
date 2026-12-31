@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { drift, installedClosure, lockedClosure, overrides, parseLock } from '../src/cli/lock.js'
+import { drift, installedClosure, lockedClosure, overrides, parseLock, stalePin } from '../src/cli/lock.js'
 
 /**
  * make-it-so's lockfile, in miniature: a runtime dependency with a dependency, an optional one and a peer (which its
@@ -178,5 +178,19 @@ snapshots:
       'mail@4.2.1>types': '2.0.0',
       'make-it-so>types': '1.0.0',
     })
+  })
+})
+
+describe('stalePin', () => {
+  const pin = '8e58bf218b73dbbe486996335afaeb7cd3baf12b'
+  const at = (sha: string) => `/c/org/.make-it-so/node_modules/.pnpm/make-it-so@https+++codeload.github.com+runsascoded+make-it-so+tar.gz+${sha}/node_modules/make-it-so`
+  it('finds the installed commit in pnpm\'s path, cut short or whole, and nothing in a checkout\'s', () => {
+    expect([
+      stalePin(pin, at('8e58bf218b73dbbe48_fea19031ae8a8d8caa35c0e78dbc8b26')),
+      stalePin(pin, at(pin)),
+      stalePin(pin, at('be7fde0fdcf8a83176_0d2c9d4b0f6e1a7c3b5d8e2f4a6c8e0b')),
+      stalePin(pin, at('be7fde0fdcf8a83176a85cec614906232322ff55')),
+      stalePin(pin, '/c/rac/make-it-so'),
+    ]).toEqual([null, null, 'be7fde0fdcf8a83176', 'be7fde0fdcf8a83176a85cec614906232322ff55', null])
   })
 })

@@ -128,3 +128,16 @@ export const overrides = (lock, name) => {
   }
   return Object.fromEntries(Object.entries(result).sort(([a], [b]) => a < b ? -1 : 1))
 }
+
+/**
+ * The commit installed in place of the one pinned, or null when they agree or the path doesn't say. pnpm installs a
+ * `github:` pin at `…/.pnpm/make-it-so@https+++codeload.github.com+<owner>+make-it-so+tar.gz+<sha>…`, cutting a long
+ * name short and adding a hash, so the path keeps a prefix of the commit.
+ * @param {string} pinned a full commit SHA, from the config repo's `package.json`
+ * @param {string} path where the running make-it-so is installed
+ * @returns {string | null}
+ */
+export const stalePin = (pinned, path) => {
+  const installed = /\+tar\.gz\+([0-9a-f]{7,40})/.exec(path)?.[1]
+  return installed && !pinned.startsWith(installed) ? installed : null
+}

@@ -13,6 +13,7 @@ import {
   driftMessage,
   linkDevVars,
   lockDrift,
+  pinNotInstalled,
   Refusal,
   shown,
   viteConfig,
@@ -102,6 +103,8 @@ async function deploy(dir, dry) {
   if (blocking.length) throw new WorkerConfigError(shown(d.wranglerFile), blocking)
   if (dry) warnDrift()
   else {
+    const stale = pinNotInstalled()
+    if (stale) throw new Refusal(stale)
     const lines = lockDrift()
     if (lines.length) throw new Refusal(driftMessage(lines))
   }
@@ -126,6 +129,8 @@ function lock() {
 
 /** Building with other dependency versions than make-it-so locked builds something it didn't test. */
 function warnDrift() {
+  const stale = pinNotInstalled()
+  if (stale) return console.warn(`mkit: warning: ${stale}\n`)
   const lines = lockDrift()
   if (lines.length) console.warn(`mkit: warning: ${driftMessage(lines)}\n`)
 }

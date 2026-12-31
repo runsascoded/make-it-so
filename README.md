@@ -64,7 +64,7 @@ pnpm-lock.yaml
 
 The `mkit` script makes `pnpm mkit deploy` work, since `pnpm deploy` is one of pnpm's own commands. A `name` in `package.json` can't start with a dot (npm's rule), so HCCS's is `hccs-make-it-so`.
 
-A pin by commit doesn't pin make-it-so's dependencies: pnpm resolves them afresh in the config repo, within their ranges, so a fresh install builds with newer ones than make-it-so was tested with. make-it-so ships its `pnpm-lock.yaml`, and `mkit lock` writes `overrides` matching it into the config repo's `pnpm-workspace.yaml`, replacing any there. Run it after each change of pin, then `pnpm install`, and commit both files.
+A pin by commit doesn't pin make-it-so's dependencies: pnpm resolves them afresh in the config repo, within their ranges, so a fresh install builds with newer ones than make-it-so was tested with. make-it-so ships its `pnpm-lock.yaml`, and `mkit lock` writes `overrides` matching it into the config repo's `pnpm-workspace.yaml`, replacing any there. It reads the installed make-it-so's lockfile, so after each change of pin run `pnpm install`, then `mkit lock`, then `pnpm install` again, and commit both files. Until the pin is installed, `mkit lock` and `mkit deploy` refuse, and `mkit dev` and dry runs warn.
 
 The org's `wrangler.jsonc` sets only what the org owns: `account_id`, `routes`, `send_email`, `vars`, its D1 databases' `database_name` and `database_id` (bindings `AUTH_DB` and `DB`), its R2 `bucket_name` (`UPLOADS`), and optionally `name`. `mkit` adds make-it-so's part (its code, bindings, assets and sandbox container) and refuses a file that sets any of it. The Worker, databases and bucket default to `make-it-so`, `make-it-so-auth`, `make-it-so` and `make-it-so-uploads`. What `mkit` generates goes in the directory's `.mkit/`, which ignores itself.
 
@@ -73,7 +73,7 @@ mkit dev                # migrate the local databases, then serve http://localho
 mkit deploy --dry-run   # build everything; upload and migrate nothing
 mkit deploy             # migrate both databases, build, and upload the committed code
 mkit wr -- <args>       # wrangler as the org's login (.envrc), on the merged Worker config
-mkit lock               # pin make-it-so's dependencies to its lockfile; then `pnpm install`
+mkit lock               # pin make-it-so's dependencies to its lockfile (after `pnpm install`); then `pnpm install`
 ```
 
 Each takes the deployment's directory, defaulting to the current one; in this repo, `pnpm mkit …` runs the same CLI. A real deploy refuses uncommitted changes, database ids that are missing or placeholders, a make-it-so that isn't pinned by full commit SHA, and dependencies that differ from make-it-so's lockfile (`mkit dev` and dry runs only warn). The version's message names the config repo's commit and make-it-so's. To work on make-it-so and a config repo together, point the config repo at a checkout (`pds l make-it-so`); a deploy then needs that checkout clean too.

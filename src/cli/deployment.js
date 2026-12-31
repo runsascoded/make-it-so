@@ -11,7 +11,7 @@ import { dirname, join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parse, printParseErrorCode } from 'jsonc-parser'
 import { parseDocument } from 'yaml'
-import { drift, installedClosure, lockedClosure, overrides, parseLock } from './lock.js'
+import { drift, installedClosure, lockedClosure, overrides, parseLock, stalePin } from './lock.js'
 import { deployProblems, mergeWorkerConfig, WorkerConfigError } from './merge.js'
 
 const require = createRequire(import.meta.url)
@@ -271,6 +271,24 @@ export function lockDrift() {
   return drift(lockedClosure(ownLock()), installedClosure(readLock(file), 'make-it-so'))
 }
 
+/**
+ * Why the installed make-it-so, which is what runs `mkit`, isn't the one the config repo's `package.json` pins, or null.
+ * Between a change of pin and `pnpm install`, `mkit lock` would copy the old one's lockfile, and a deploy would build
+ * the old code under the new pin's name.
+ * @returns {string | null}
+ */
+export function pinNotInstalled() {
+  const root = installRoot()
+  if (!root) return null
+  const manifest = join(root, 'package.json')
+  const spec = existsSync(manifest) ? JSON.parse(readFileSync(manifest, 'utf8')).dependencies?.['make-it-so'] : undefined
+  const pinned = typeof spec === 'string' ? /#([0-9a-f]{40})$/.exec(spec)?.[1] : undefined
+  const installed = pinned ? stalePin(pinned, PACKAGE) : null
+  return pinned && installed
+    ? `${shown(manifest)} pins make-it-so ${pinned.slice(0, 7)}, but ${installed.slice(0, 7)} is installed: run \`pnpm install\` first`
+    : null
+}
+
 /** `lockDrift`'s lines, for a message. @param {string[]} lines */
 export function driftMessage(lines) {
   const shownLines = lines.length > 12 ? [...lines.slice(0, 10), `… and ${lines.length - 10} more`] : lines
@@ -285,6 +303,8 @@ export function driftMessage(lines) {
 export function writeOverrides() {
   const root = installRoot()
   if (!root) throw new Refusal(`make-it-so is a checkout here (${shown(PACKAGE)}), installed by its own lockfile: nothing to pin`)
+  const stale = pinNotInstalled()
+  if (stale) throw new Refusal(stale)
   const manifest = join(root, 'package.json')
   if (JSON.parse(readFileSync(manifest, 'utf8')).pnpm?.overrides)
     throw new Refusal(`${shown(manifest)} has \`pnpm.overrides\`: remove them; \`mkit lock\` writes them to pnpm-workspace.yaml`)
