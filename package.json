@@ -31,7 +31,7 @@
   "dependencies": {
     "@cloudflare/vite-plugin": "^1.72.1",
     "@floating-ui/react": "^0.27.20",
-    "@open-athena/auth": "github:Open-Athena/auth#4309b306aa8f232dc65a61edb05369b00acc6379",
+    "@open-athena/auth": "github:Open-Athena/auth#8a56e15041d29f2b1bfacaf9f81330f006f8ece5",
     "@tanstack/react-query": "^5.108.5",
     "@vitejs/plugin-react": "^6.3.1",
     "jsonc-parser": "^3.3.1",

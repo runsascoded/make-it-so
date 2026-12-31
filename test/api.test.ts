@@ -34,13 +34,14 @@ interface Opts {
   contentType?: string
   config?: MisConfig
   env?: Partial<Env>
+  origin?: string
 }
 
 async function call(path: string, o: Opts = {}): Promise<Response> {
   const headers = new Headers()
   if (o.cookie) headers.set('cookie', o.cookie)
   if (o.body !== undefined) headers.set('content-type', o.contentType ?? 'application/json')
-  const req = new Request(ORIGIN + path, {
+  const req = new Request((o.origin ?? ORIGIN) + path, {
     method: o.method ?? 'GET',
     headers,
     body: o.body === undefined ? undefined : JSON.stringify(o.body),
@@ -155,6 +156,34 @@ describe('sign-in', () => {
       .bind(first.id, second.id, third.id)
       .all<{ id: string; revoked: number }>()
     expect(Object.fromEntries(rows.results.map(r => [r.id, r.revoked]))).toEqual({ [first.id]: 1, [second.id]: 1, [third.id]: 0 })
+  })
+
+  it("names the session cookie `__Host-oa_auth` over https, so a sibling subdomain's bare `oa_auth` is ignored", async () => {
+    await allow(ED, ['www:propose'])
+    const https = { origin: 'https://localhost' }
+    // A cookie's value is a signed token; the rest of the header is what matters here.
+    const shape = (res: Response) => res.headers.getSetCookie().map(c => c.replace(/^([^=]+)=[^;]+/, '$1=<token>'))
+    const res = await call(`/dev/signin?email=${encodeURIComponent(ADMIN)}`, https)
+    const admin = cookieOf(res)
+    // What another subdomain of the org's domain could plant with `Domain=`: a real session, under the bare name.
+    const tossed = await signIn(ED)
+    const members = async (cookie: string) => (await json('/api/members', { ...https, cookie })).status
+    const statuses = [await members(admin), await members(tossed), await members(`${tossed}; ${admin}`)]
+    const out = await call('/api/auth/logout', { ...https, method: 'POST', cookie: admin })
+    // The emailed link's binder, and the login host's nonce, are prefixed too.
+    vi.spyOn(console, 'log').mockImplementation(() => {})
+    const codes = await call('/api/auth/email/start', { ...https, method: 'POST', body: { email: ED } })
+    const config = validateConfig({ org: 'Test Org', admins: [ADMIN], loginHost: { issuer: 'https://login.example.org', clientId: 'mis', name: 'Example' }, sites: { www: site('www') } })
+    const login = await call('/auth/login', { ...https, config, env: { LOGIN_CLIENT_SECRET: 'secret' } })
+    expect([shape(res), ...statuses, shape(out), shape(codes), shape(login)]).toEqual([
+      ['__Host-oa_auth=<token>; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=2592000'],
+      200,
+      401,
+      200,
+      ['__Host-oa_auth=; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=0'],
+      ['__Host-oa_auth_pending=<token>; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=900'],
+      ['__Host-oa_oidc=<token>; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=600'],
+    ])
   })
 
   it("sends no code to an address that isn't allowed, with the same reply", async () => {

@@ -22,6 +22,16 @@ The fix goes upstream, because funds, odo and every other consumer have the same
 
 Session previews aren't the reason for this. They move off org domains entirely (`specs/session-preview-host.md`).
 
+## Status (2026-12-31)
+
+make-it-so's part is done: `@open-athena/auth` is pinned to `8a56e15` (`0.1.0-dist.376ee59`, auth `376ee59`), with no code of make-it-so's own.
+
+- Nothing in make-it-so names a library cookie. `/dev/signin` passes the gate's `signedIn.cookies` through, and the OIDC routes are the library's `oidcStart` / `oidcCallback`.
+- `test/api.test.ts` "names the session cookie `__Host-oa_auth` over https…" signs in on `https://localhost`. It checks `__Host-oa_auth` (and its clearing on sign-out), `__Host-oa_auth_pending` from an emailed-code start, and `__Host-oa_oidc` from `/auth/login`, all `Path=/`. It also plants an editor's session as a bare `oa_auth`: alone it's signed out (401), and beside the admin's `__Host-oa_auth` the admin is still signed in (200). On the old pin the same test gets 403 for both: the planted session won.
+- Local dev (`http://localhost:4158`) still signs in, with `oa_auth`.
+- The bump also brings auth's migrations `0011_retained_sessions_src` and `0012_pending_auth_ref` (columns only), which `mkit deploy` applies to `AUTH_DB`. The lockfile changed (`@open-athena/thrds` from npm), so config repos re-run `mkit lock`.
+- Still to do: HCCS's and EPC's sessions re-pin and deploy, each with Ryan's OK (it signs every editor out once). Then the live checks under Acceptance.
+
 ## Requirements
 
 - Bump `@open-athena/auth` to the release with host-prefixed cookies. Keep `gateFor` (`src/worker/auth.ts`) passing no `cookieName`.
