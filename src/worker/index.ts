@@ -4,7 +4,7 @@ import config from 'virtual:make-it-so/config'
 import { createApp } from './app'
 import { emailDeps, handleEmail } from './email'
 import type { Env } from './env'
-import { handleOutbound } from './outbound'
+import { handleOutbound, noteToRunner } from './outbound'
 import type { OutboundProps } from './outbound'
 import { runnerClass } from './runner'
 
@@ -17,6 +17,7 @@ export class Outbound extends WorkerEntrypoint<Env, OutboundProps> {
       props: this.ctx.props,
       upstream: r => fetch(r),
       waitUntil: p => this.ctx.waitUntil(p),
+      noteRead: noteToRunner(this.env, this.ctx.props.session),
     })
   }
 }

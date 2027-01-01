@@ -6,6 +6,7 @@
 import { parse, printParseErrorCode } from 'jsonc-parser'
 import type { ParseError } from 'jsonc-parser'
 import { ACTIVE_EXT, floorViolation } from './changes'
+import { INTERCEPTS } from './egress'
 import { knownModel } from './usage'
 
 /** Files an agent's patch may touch: a path prefix plus the extensions allowed under it (EPC's `check-paths.mjs` shape). */
@@ -97,6 +98,13 @@ export interface MisConfig {
   admins: string[]
   /** Absent: the controller signs members in itself, with emailed codes. Present: through it, and codes only if `emailCodes`. */
   loginHost: LoginHost | null
+  /**
+   * The org's own websites, by exact hostname, which the sandbox may read (GET and HEAD, without cookies), so the
+   * agent can look at the pages a member points it to (`specs/sandbox-reads-org-sites.md`). Everything else stays
+   * out of reach: a listed host receives whatever the agent puts in a URL, so list only the org's own servers, and
+   * none that fetches other URLs on request (an image proxy, say).
+   */
+  readable: string[]
   sites: Record<string, SiteConfig>
   sessions: { prompters: Prompters }
 }
@@ -293,7 +301,7 @@ function site(c: Checker, raw: unknown, path: string): SiteConfig | undefined {
 export function validateConfig(raw: unknown): MisConfig {
   const c = new Checker()
   if (!isObj(raw)) throw new ConfigError(['(root): expected an object'])
-  c.keys(raw, '(root)', ['$schema', 'org', 'url', 'admins', 'loginHost', 'sites', 'sessions'])
+  c.keys(raw, '(root)', ['$schema', 'org', 'url', 'admins', 'loginHost', 'readable', 'sites', 'sessions'])
   const org = c.str(raw, 'org', '(root)')
   const url = raw.url === undefined ? null : c.url(raw, 'url', '(root)')?.replace(/\/+$/, '')
   const admins = c.strs(raw, 'admins', '(root)', EMAIL)?.map(a => a.toLowerCase())
@@ -309,6 +317,21 @@ export function validateConfig(raw: unknown): MisConfig {
       const emailCodes = c.optBool(lh, 'emailCodes', 'loginHost') ?? false
       if (issuer && clientId && name) loginHost = { issuer: issuer.replace(/\/+$/, ''), clientId, name, emailCodes }
     }
+  }
+
+  let readable: string[] = []
+  if (raw.readable !== undefined) {
+    const hosts = c.strs(raw, 'readable', '(root)', HOST)
+    const own = new Map<string, string>([
+      ...INTERCEPTS.map(([host]): [string, string] => [host, "one of make-it-so's own"]),
+      ...(url ? [[new URL(url).hostname, "the controller's own host"] as [string, string]] : []),
+      ...(loginHost ? [[new URL(loginHost.issuer).hostname, "the org's login host"] as [string, string]] : []),
+    ])
+    hosts?.forEach((h, i) => {
+      if (own.has(h)) c.fail(`(root).readable[${i}]`, `${h} is ${own.get(h)}`)
+      else if (hosts.indexOf(h) < i) c.fail(`(root).readable[${i}]`, `${h} is listed twice`)
+    })
+    if (hosts) readable = hosts
   }
 
   let prompters: Prompters = 'starter'
@@ -347,7 +370,7 @@ export function validateConfig(raw: unknown): MisConfig {
   if (addresses.size && url === null) c.fail('url', "required when a site takes email: replies link to the session's page")
 
   if (c.problems.length || !org || !admins || url === undefined) throw new ConfigError(c.problems)
-  return { org, url, admins, loginHost, sites, sessions: { prompters } }
+  return { org, url, admins, loginHost, readable, sites, sessions: { prompters } }
 }
 
 /** Parse `make-it-so.jsonc` text (comments and trailing commas allowed), then validate it. */

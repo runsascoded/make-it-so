@@ -41,6 +41,8 @@ AI_GATEWAY_TOKEN=…
 
 and, to commit each turn's accepted changes to the proposal's branch and open its PR, `GITHUB_TOKEN`: a fine-grained token with Contents and Pull requests write on the site's private repo (until the GitHub App in slice 4). The sandbox clones private repos with it too, read-only; `GIT_READ_TOKEN` overrides that with a read-only token. None of these reach the container: its outbound proxy and the controller add them.
 
+The sandbox reaches nothing else, except the org's own websites if `make-it-so.jsonc` lists them in `readable`, by exact hostname (e.g. `"readable": ["hudcostreets.org", "njt.hccs.dev"]`). The agent can then read them with `curl`: GET and HEAD only, without cookies in either direction, at most 10 MB and 30 seconds per request, with redirects handed back unfollowed so each hop is checked again. Each read shows among the agent's steps in the session's chat. A listed host receives whatever the agent puts in a URL, so list only the org's own servers: not its login host, and nothing that fetches other URLs on request (an image proxy, say). A host on the controller's own zone may need checking from a sandbox: the controller's `fetch` skips Workers attached to that zone by route, though it reaches Workers on Custom Domains.
+
 `MKIT_CONFIG` runs another deployment's config against the same local Worker, e.g. HCCS's, from a checkout of its config repo:
 
 ```bash

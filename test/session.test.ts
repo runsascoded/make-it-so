@@ -619,6 +619,33 @@ describe('a session', () => {
   })
 })
 
+describe("reads of the org's sites", () => {
+  it("land in the turn's journal at its next step, after what the agent did by then, each once", async () => {
+    const { sb, stub, init, journal } = await setup()
+    keepWorking(sb)
+    expect(await stub.run(init)).toBe('started')
+    expect(await runDurableObjectAlarm(stub)).toBe(true)
+    const started = (await journal()).slice(1)
+    await stub.noteRead('GET https://example.org/: 200, 35 B')
+    await stub.noteRead('GET https://data.example.org/og.png: 200, 48 KB')
+    sb.files.set(`${MIS_DIR}/turn-1.out`, enc(dec(sb.files.get(`${MIS_DIR}/turn-1.out`)!) + line({ type: 'assistant', message: { content: [{ type: 'text', text: 'Read the pages.' }] } })))
+    expect(await runDurableObjectAlarm(stub)).toBe(true)
+    expect(await runDurableObjectAlarm(stub)).toBe(true)
+    expect([started, (await journal()).slice(1 + started.length)]).toEqual([
+      [
+        [1, 1, 'status', working()],
+        [1, 2, 'agent', { text: 'Looking at the page.' }],
+        [1, 3, 'tool', { text: 'Bash pnpm build', tool: 'Bash', id: 't1' }],
+      ],
+      [
+        [1, 4, 'agent', { text: 'Read the pages.' }],
+        [1, 5, 'tool', { text: 'GET https://example.org/: 200, 35 B' }],
+        [1, 6, 'tool', { text: 'GET https://data.example.org/og.png: 200, 48 KB' }],
+      ],
+    ])
+  })
+})
+
 describe('stopping a turn', () => {
   it("ends the agent's work, keeps its changes unproposed, and starts on the message waiting behind it", async () => {
     const { gh, db, sb, stub, init, journal, session, branch, list, changed } = await setup()

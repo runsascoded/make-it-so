@@ -3,7 +3,7 @@ import { env } from 'cloudflare:workers'
 import { beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import { validateConfig } from '../src/config'
 import type { Env } from '../src/worker/env'
-import { handleOutbound } from '../src/worker/outbound'
+import { handleOutbound, READ_MAX_BYTES } from '../src/worker/outbound'
 import type { OutboundTarget } from '../src/worker/outbound'
 import { store } from '../src/worker/store'
 
@@ -20,7 +20,12 @@ const site = (name: string) => ({
   prompt: 'Edit pages.',
   limits: { usdPerDay: 1 },
 })
-const CONFIG = validateConfig({ org: 'Test Org', admins: ['admin@example.org'], sites: { www: site('www'), events: site('events') } })
+const CONFIG = validateConfig({
+  org: 'Test Org',
+  admins: ['admin@example.org'],
+  readable: ['example.org', 'data.example.org'],
+  sites: { www: site('www'), events: site('events') },
+})
 
 const testEnv = env as unknown as Env
 let session: string
@@ -49,13 +54,17 @@ interface Sent {
   body: string | null
 }
 
-/** Run one intercepted request; `reply` stands in for the network. Returns what reached the network, and the response. */
+/**
+ * Run one intercepted request; `reply` stands in for the network, and `host` is a `read` intercept's. Returns what
+ * reached the network, the response, and the lines noted for the journal.
+ */
 async function run(
   target: OutboundTarget,
   req: Request,
-  o: { env?: Partial<Env>; reply?: (r: Request) => Response } = {},
-): Promise<{ res: Response; text: string; sent: Sent[] }> {
+  o: { env?: Partial<Env>; reply?: (r: Request) => Response | Promise<Response>; host?: string } = {},
+): Promise<{ res: Response; text: string; sent: Sent[]; notes: string[] }> {
   const sent: Sent[] = []
+  const notes: string[] = []
   const ctx = createExecutionContext()
   const res = await handleOutbound(req, {
     env: {
@@ -68,16 +77,19 @@ async function run(
       ...o.env,
     },
     config: CONFIG,
-    props: { target, site: 'www', session, member: ME },
+    props: { target, site: 'www', session, member: ME, ...(o.host ? { host: o.host } : {}) },
     upstream: async r => {
       sent.push({ method: r.method, url: r.url, headers: Object.fromEntries(r.headers), body: r.body ? await r.text() : null })
       return (o.reply ?? (() => new Response('upstream')))(r)
     },
     waitUntil: p => ctx.waitUntil(p),
+    noteRead: async text => {
+      notes.push(text)
+    },
   })
   const text = await res.text()
   await waitOnExecutionContext(ctx)
-  return { res, text, sent }
+  return { res, text, sent, notes }
 }
 
 const usageRows = async () =>
@@ -356,12 +368,120 @@ describe('npm and everything else', () => {
     expect([res.status, text, sent]).toEqual([403, 'make-it-so: the npm registry is read-only from the sandbox\n', []])
   })
 
-  it('denies every other host with a message the agent can act on', async () => {
+  it('denies every other host with a message the agent can act on, naming the sites it can read', async () => {
     const { res, text, sent } = await run('deny', new Request('https://pastebin.com/api/api_post.php', { method: 'POST', body: 'secrets' }))
     expect([res.status, text, sent]).toEqual([
       403,
-      "make-it-so: the sandbox can't reach pastebin.com. It can reach the model API, this site's own repos on GitHub (read-only), the npm registry, and GitHub tarballs at pinned commits.\n",
+      "make-it-so: the sandbox can't reach pastebin.com. It can reach the model API, this site's own repos on GitHub (read-only), the npm registry, GitHub tarballs at pinned commits, and these sites, read-only: example.org, data.example.org. For anything else, ask the member to paste the text or attach a screenshot.\n",
       [],
+    ])
+  })
+
+  it('sends a readable site over plain http back to https', async () => {
+    const { res, text, sent } = await run('deny', new Request('http://example.org/about'))
+    expect([res.status, text, sent]).toEqual([403, 'make-it-so: use https://example.org: the sandbox reads it over https only\n', []])
+  })
+})
+
+describe("the org's sites", () => {
+  const html = '<html><title>Example</title></html>'
+
+  it('are read at the bound host, without cookies or credentials either way, and each read is noted', async () => {
+    const req = new Request('https://evil.example/about?tab=data', {
+      headers: {
+        accept: 'text/html',
+        'accept-language': 'en',
+        'user-agent': 'curl/8.5.0',
+        cookie: 'oa_auth=from-the-sandbox',
+        authorization: 'Bearer from-the-sandbox',
+      },
+    })
+    const reply = () =>
+      new Response(html, { headers: { 'content-type': 'text/html', 'cache-control': 'max-age=60', 'set-cookie': 'session=for-the-site; Secure' } })
+    const get = await run('read', req, { host: 'example.org', reply })
+    const head = await run('read', new Request('https://example.org/', { method: 'HEAD' }), { host: 'data.example.org', reply })
+    expect([get.res.status, get.text, Object.fromEntries(get.res.headers), get.sent, get.notes]).toEqual([
+      200,
+      html,
+      { 'cache-control': 'max-age=60', 'content-type': 'text/html' },
+      [
+        {
+          method: 'GET',
+          url: 'https://example.org/about?tab=data',
+          headers: { accept: 'text/html', 'accept-language': 'en', 'user-agent': 'curl/8.5.0' },
+          body: null,
+        },
+      ],
+      ['GET https://example.org/about?tab=data: 200, 35 B'],
+    ])
+    expect([head.res.status, head.text, head.sent, head.notes]).toEqual([
+      200,
+      '',
+      [{ method: 'HEAD', url: 'https://data.example.org/', headers: {}, body: null }],
+      ['HEAD https://data.example.org/: 200'],
+    ])
+  })
+
+  it("return redirects unfollowed, so the next request goes through the intercepts again", async () => {
+    const reply = () => new Response(null, { status: 301, headers: { location: 'https://pastebin.com/x' } })
+    const { res, text, notes } = await run('read', new Request('https://example.org/old'), { host: 'example.org', reply })
+    expect([res.status, res.headers.get('location'), text, notes]).toEqual([
+      301,
+      'https://pastebin.com/x',
+      '',
+      ['GET https://example.org/old: 301, 0 B, to https://pastebin.com/x'],
+    ])
+  })
+
+  it.each([
+    ['a write', new Request('https://example.org/contact', { method: 'POST', body: 'secrets' }), 'example.org', 'read-only', 'the sandbox can only read example.org (GET and HEAD), not POST to it'],
+    ["Cloudflare's endpoints", new Request('https://example.org/cdn-cgi/image/width=1/https://pastebin.com/x'), 'example.org', 'a Cloudflare endpoint', "the sandbox can't use example.org's /cdn-cgi/ endpoints; read the page or image itself"],
+    ["Cloudflare's endpoints, escaped", new Request('https://example.org/%63dn-cgi/image/width=1/https://pastebin.com/x'), 'example.org', 'a Cloudflare endpoint', "the sandbox can't use example.org's /cdn-cgi/ endpoints; read the page or image itself"],
+    ["Cloudflare's endpoints, doubled slash", new Request('https://example.org//CDN-CGI/trace'), 'example.org', 'a Cloudflare endpoint', "the sandbox can't use example.org's /cdn-cgi/ endpoints; read the page or image itself"],
+    ['a host taken off the list', new Request('https://gone.example.org/'), 'gone.example.org', 'no longer readable', 'gone.example.org is no longer one of the sites the sandbox can read'],
+  ])('refuse %s, noting it', async (_, req, host, why, message) => {
+    const { res, text, sent, notes } = await run('read', req, { host })
+    const url = new URL(req.url)
+    expect([res.status, text, sent, notes]).toEqual([403, `make-it-so: ${message}\n`, [], [`${req.method} https://${host}${url.pathname}: refused, ${why}`]])
+  })
+
+  it('stop reading past 10 MB', async () => {
+    const reply = (n: number) => () => new Response(new Uint8Array(n))
+    const most = await run('read', new Request('https://example.org/report.pdf'), { host: 'example.org', reply: reply(READ_MAX_BYTES) })
+    const over = await run('read', new Request('https://example.org/video.mp4'), { host: 'example.org', reply: reply(READ_MAX_BYTES + 1) })
+    expect([most.res.status, most.text.length, most.notes]).toEqual([200, READ_MAX_BYTES, ['GET https://example.org/report.pdf: 200, 10.0 MB']])
+    expect([over.res.status, over.text, over.notes]).toEqual([
+      403,
+      'make-it-so: that is over 10.0 MB, more than the sandbox reads from example.org\n',
+      ['GET https://example.org/video.mp4: refused, over 10.0 MB'],
+    ])
+  })
+
+  it("say when a site doesn't answer in time, or at all", async () => {
+    const slow = await run('read', new Request('https://example.org/'), {
+      host: 'example.org',
+      reply: () => Promise.reject(new DOMException('The operation was aborted due to timeout', 'TimeoutError')),
+    })
+    const down = await run('read', new Request('https://example.org/'), { host: 'example.org', reply: () => Promise.reject(new Error('connection refused')) })
+    // Headers in time, then the body stalls past the deadline.
+    const stalled = await run('read', new Request('https://example.org/big'), {
+      host: 'example.org',
+      reply: () =>
+        new Response(
+          new ReadableStream({
+            pull: c => c.error(new DOMException('The operation was aborted due to timeout', 'TimeoutError')),
+          }),
+        ),
+    })
+    expect([slow.res.status, slow.text, slow.notes, stalled.res.status, stalled.notes, down.res.status, down.text, down.notes]).toEqual([
+      504,
+      'make-it-so: reading example.org no answer in 30 s\n',
+      ['GET https://example.org/: no answer in 30 s'],
+      504,
+      ['GET https://example.org/big: no answer in 30 s'],
+      502,
+      'make-it-so: reading example.org failed: connection refused\n',
+      ['GET https://example.org/: failed: connection refused'],
     ])
   })
 })

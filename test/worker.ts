@@ -3,7 +3,7 @@
 import { WorkerEntrypoint } from 'cloudflare:workers'
 import { validateConfig } from '../src/config'
 import type { Env } from '../src/worker/env'
-import { handleOutbound } from '../src/worker/outbound'
+import { handleOutbound, noteToRunner } from '../src/worker/outbound'
 import type { OutboundProps } from '../src/worker/outbound'
 import { runnerClass } from '../src/worker/runner'
 import type { RunnerState } from '../src/worker/runner'
@@ -73,7 +73,14 @@ export class Runner extends runnerClass(TEST_CONFIG) {
 
 export class Outbound extends WorkerEntrypoint<Env, OutboundProps> {
   fetch(req: Request): Promise<Response> {
-    return handleOutbound(req, { env: this.env, config: TEST_CONFIG, props: this.ctx.props, upstream: r => fetch(r), waitUntil: p => this.ctx.waitUntil(p) })
+    return handleOutbound(req, {
+      env: this.env,
+      config: TEST_CONFIG,
+      props: this.ctx.props,
+      upstream: r => fetch(r),
+      waitUntil: p => this.ctx.waitUntil(p),
+      noteRead: noteToRunner(this.env, this.ctx.props.session),
+    })
   }
 }
 

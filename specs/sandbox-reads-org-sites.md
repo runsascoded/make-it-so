@@ -20,6 +20,26 @@ The sandbox holds the private repo's unpublished work and the editor's attachmen
 
 So the default is the org's own sites, listed by host. An org can add other hosts (a city or agency site it often cites) as an explicit choice in its config. The general web stays off. A later option, if it's wanted: the controller fetches a URL the editor approves in the chat.
 
+## Status (2026-12-31)
+
+make-it-so's part is built; a deployment adopts it by re-pinning and adding `readable` to its `make-it-so.jsonc`, then deploying (a new feature, so with Ryan's OK). No migrations.
+
+- **Config.** `readable` at the config's root: exact hostnames (lowercase, no wildcards or schemes), each once. The build refuses make-it-so's own hosts (`api.anthropic.com`, `github.com`, `registry.npmjs.org`, `codeload.github.com`), the controller's host (from `url`) and the login host (from `loginHost.issuer`). No per-site lists.
+- **Outbound.** `src/egress.ts` holds the intercept table, so the config can check against it. The `read` target (`src/worker/outbound.ts`) is bound per host, in the intercept's props:
+  - GET and HEAD only.
+  - Only `accept`, `accept-language`, `user-agent`, `if-none-match` and `if-modified-since` go out. `set-cookie` never comes back. Encoding and length headers are dropped, since the body is re-sent as read.
+  - Redirects are returned unfollowed.
+  - 10 MB, counted while reading, and 30 s, headers and body together. Past either, the answer is a message saying so: 403 for size, 504 for time, 502 when the site can't be reached.
+  - Added beyond the spec: `/cdn-cgi/` paths are refused, matched after decoding and with any number of leading slashes. Cloudflare's image transformations live there, and with "resize from any origin" on they fetch other URLs. That would be an open proxy on a listed host.
+  - Plain http to a listed host gets "use https://<host>".
+  - The `deny` message names the readable hosts and suggests asking the member to paste the text or attach a screenshot.
+- **Journal.** Each read, refused ones included, becomes a line among the turn's steps. Examples: `GET https://example.org/about: 200, 35 B`; `GET https://example.org/old: 301, 0 B, to https://…`; `POST https://example.org/x: refused, read-only`. The outbound proxy hands it to the session's Durable Object (`Runner.noteRead`), which keeps it in storage until its next append, because only the object numbers the journal's blocks. So a read lands after what the agent had done by then. Reads while no turn is active (the install) go into the next turn.
+- **Agent.** When `readable` is set, the system prompt's network line names the sites. It says they're read with curl (GET and HEAD; WebFetch and WebSearch are off), that an image from them can be linked or saved where the site keeps images, and that other pages need the member's paste or screenshot. The data line adds "the pages you read". WebFetch stays off: its domain preflight and its own model call (a model make-it-so may not meter) weren't worth checking while curl works.
+- **Checked in tests:** config validation, every outbound case above, the prompt, and reads landing in the journal. The journal test fails without the flush.
+- **Not checked, since it needs a deployed sandbox** (the deploying session's job, under Acceptance):
+  - Whether about 15 `interceptOutboundHttps` calls are fine.
+  - Which listed hosts on the controller's own zone answer correctly. Cloudflare's docs: without `global_fetch_strictly_public`, a Worker's `fetch` to its own zone goes to the origin and skips Workers attached by route, while Workers on Custom Domains are reached. They don't say how Pages projects behave. So `curl` each listed `hccs.dev` host from a sandbox. If one answers wrong, the fix is that compatibility flag. But it changes every fetch the controller makes, the login host's token exchange included, so it needs its own decision.
+
 ## Requirements
 
 - **Config.** An org-level list of readable hostnames in `make-it-so.jsonc` (e.g. `"readable": ["hudcostreets.org", …]`), validated at build time:

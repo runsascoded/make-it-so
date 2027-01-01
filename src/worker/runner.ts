@@ -129,6 +129,8 @@ interface StopRequest {
 type State = RunnerState
 
 const POLL_MS = 1_000
+/** Storage keys of reads noted for the journal (`noteRead`), in the order they were noted. */
+const READ_PREFIX = 'read:'
 const IDLE_MS = 30 * 60_000
 const READY_TRIES = 60
 /** A kept file's parts, under SQLite's 2 MB row limit. */
@@ -202,6 +204,20 @@ export function runnerClass(config: MisConfig) {
       return true
     }
 
+    /**
+     * Note a line in the journal from the sandbox's outbound proxy (a read of one of the org's sites), kept here until
+     * the next blocks are appended: this object numbers the journal's blocks, so only it writes them.
+     */
+    async noteRead(text: string) {
+      await this.ctx.storage.put<Draft>(`${READ_PREFIX}${String(Date.now()).padStart(15, '0')}-${String(this.reads++).padStart(9, '0')}`, {
+        kind: 'tool',
+        body: { text },
+      })
+    }
+
+    /** Numbers reads noted in the same millisecond. */
+    private reads = 0
+
     /** The request to stop `turn`, if there is one. */
     private async stopping(turn: number): Promise<StopRequest | null> {
       const r = await this.ctx.storage.get<StopRequest>('stop')
@@ -274,7 +290,7 @@ export function runnerClass(config: MisConfig) {
           notes.push(restartNote(s.init.branch, earlier, s.restarted))
         }
         content = [...notes.map(text => ({ type: 'text', text })), ...content]
-        await startTurn(sb, { site, run: runName(turn), content, claudeSession: s.claudeSession, resume: s.agentTurns > 0 })
+        await startTurn(sb, { site, readable: config.readable, run: runName(turn), content, claudeSession: s.claudeSession, resume: s.agentTurns > 0 })
         s.active = { turn, fix: 0, check: null, offset: 0, seq: claimed.nextSeq }
         if (s.restarted) {
           const text = resumed
@@ -391,7 +407,14 @@ export function runnerClass(config: MisConfig) {
       a.fix += 1
       a.check = null
       a.offset = 0
-      await startTurn(sb, { site, run: runName(a.turn, a.fix), content: [{ type: 'text', text: fixNote(check, r) }], claudeSession: s.claudeSession, resume: s.agentTurns > 0 })
+      await startTurn(sb, {
+        site,
+        readable: config.readable,
+        run: runName(a.turn, a.fix),
+        content: [{ type: 'text', text: fixNote(check, r) }],
+        claudeSession: s.claudeSession,
+        resume: s.agentTurns > 0,
+      })
       s.agentTurns += 1
       s.phase = 'turn'
       await this.save(s)
@@ -399,11 +422,14 @@ export function runnerClass(config: MisConfig) {
       await this.ctx.storage.setAlarm(Date.now() + POLL_MS)
     }
 
-    /** Add blocks to the active turn's journal. */
+    /** Add blocks to the active turn's journal, then the reads noted since the last. */
     private async append(s: State, drafts: Draft[]) {
       const a = s.active!
-      await store(this.env.DB).appendBlocks(s.init.session, a.turn, a.seq, drafts)
-      a.seq += drafts.length
+      const reads = await this.ctx.storage.list<Draft>({ prefix: READ_PREFIX })
+      const all = [...drafts, ...reads.values()]
+      await store(this.env.DB).appendBlocks(s.init.session, a.turn, a.seq, all)
+      a.seq += all.length
+      if (reads.size) await this.ctx.storage.delete([...reads.keys()])
     }
 
     /** Commit the kept change set, under the agent's summary of it if it left one, and say how that went. */
@@ -485,11 +511,12 @@ export function runnerClass(config: MisConfig) {
       await this.restarting(s)
 
       const outbound = (this.ctx.exports as unknown as { Outbound: OutboundStub }).Outbound
-      const props = (target: OutboundProps['target']): { props: OutboundProps } => ({
-        props: { target, site: s.init.site, session: s.init.session, member: s.init.member },
+      const props = (target: OutboundProps['target'], host?: string): { props: OutboundProps } => ({
+        props: { target, site: s.init.site, session: s.init.session, member: s.init.member, ...(host ? { host } : {}) },
       })
       // Hosts first: the catch-alls registered after them would otherwise take precedence.
       for (const [host, target] of INTERCEPTS) await c.interceptOutboundHttps(host, outbound(props(target)))
+      for (const host of config.readable) await c.interceptOutboundHttps(host, outbound(props('read', host)))
       await c.interceptOutboundHttps('*', outbound(props('deny')))
       await c.interceptAllOutboundHttp(outbound(props('deny')))
       c.start({ image: c.images.runner, enableInternet: false, instance: 'standard-2' })

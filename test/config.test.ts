@@ -29,6 +29,7 @@ describe('parseConfig', () => {
       url: 'http://localhost:4158',
       admins: ['admin@example.org'],
       loginHost: null,
+      readable: [],
       sites: {
         www: {
           name: 'Example Org website',
@@ -143,6 +144,31 @@ describe('parseConfig', () => {
     expect(['github-actions', 'workers-builds'].map(p => validateConfig(raw(p)).sites.www.previewHost)).toEqual([
       'site-preview.acct.workers.dev',
       'site-preview.acct.workers.dev',
+    ])
+  })
+
+  it("takes the org's readable sites by exact host, each once, and none of make-it-so's own, the controller's or the login host", () => {
+    const raw = (readable: unknown) => ({
+      org: 'O',
+      url: 'https://edit.example.org',
+      admins: [],
+      loginHost: { issuer: 'https://login.example.org', clientId: 'mis', name: 'Example' },
+      readable,
+      sites: { www: site },
+    })
+    expect(validateConfig(raw(['example.org', 'data.example.org'])).readable).toEqual(['example.org', 'data.example.org'])
+    expect(problems(raw(['example.org', 'edit.example.org', 'login.example.org', 'github.com', 'example.org']))).toEqual([
+      "(root).readable[1]: edit.example.org is the controller's own host",
+      "(root).readable[2]: login.example.org is the org's login host",
+      "(root).readable[3]: github.com is one of make-it-so's own",
+      '(root).readable[4]: example.org is listed twice',
+    ])
+    const host = '/^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z]{2,}$/'
+    expect([problems(raw(['*.example.org'])), problems(raw(['Example.org'])), problems(raw(['https://example.org'])), problems(raw('example.org'))]).toEqual([
+      [`(root).readable[0]: expected a string matching ${host}`],
+      [`(root).readable[0]: expected a string matching ${host}`],
+      [`(root).readable[0]: expected a string matching ${host}`],
+      ['(root).readable: expected an array of strings'],
     ])
   })
 
