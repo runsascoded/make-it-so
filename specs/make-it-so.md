@@ -21,6 +21,8 @@ Initial orgs: EPC (embankment.org), HCCS, 380NWK (HOA), probably BikeJC and Stre
 
 ### Market check (2026-12-05)
 
+A dated snapshot. The maintained list, with a feature table, is [`docs/similar.md`](../docs/similar.md) (since 2027-01-02).
+
 Nothing combines editors without GitHub accounts, an existing custom codebase, and self-hosting on the org's own accounts. The short pitch: an open, self-hostable, serverless Builder.io Fusion.
 
 - **Builder.io Fusion** comes closest: existing repos, visual and prompt edits, PRs, path scoping, roles. Hosted, about $24–50 per user per month.
